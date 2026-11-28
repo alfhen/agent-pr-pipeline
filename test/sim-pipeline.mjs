@@ -7700,6 +7700,11 @@ await check('an answer agent that pushed and then finds a different head stops t
   assert.ok(!x.reason.includes(RW_H))
   assert.equal(x.headSha, AH_PUSHED)
 })
+await check('an answer agent that stops without a push returns the pinned head, not a local commit', async () => {
+  const x = await ahRun({ headMoved: true, codeChanged: false, newHead: AH_NEW, expectedHead: RW_H, headSha: AH_PUSHED })
+  ahStopped(x)
+  assert.equal(x.headSha, RW_H)
+})
 await check('an answer agent that finds a moved head and gives no expectedHead stops with the pinned head', async () => {
   const x = await ahRun({ headMoved: true, newHead: AH_NEW })
   ahStopped(x)
