@@ -7673,7 +7673,7 @@ await check('EW16-9 agents/evals-writer.md states the real-input rule', async ()
   assert.ok(t.split(/\n/).some(x => /real file/i.test(x) && /default branch/.test(x) && /behaviour/.test(x) && /error path/.test(x) && /notes/.test(x)))
 })
 
-// RS: landState says whether a ready PR can merge now.
+// RS: landState summarizes final CI and bot facts of a ready PR.
 const rsEnd = (id, { state, approvedBy, head, ciExit, ciOut } = {}) => (p, o) => {
   if (o.label === `io:${id}#endstatus`) return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: head || endHead(id), approvedBy, seenHead: [], openThreads: 0, pending: [], reviewBodies: 0 }) })
   if (o.label === `io:${id}#endci`) return ioWrap(o.label, ciExit ? { exitCode: ciExit, output: ciOut } : { exitCode: 0, output: JSON.stringify({ head: head || endHead(id), state, failed: state === 'failure' ? ['unit'] : [], timedOut: false }) })
