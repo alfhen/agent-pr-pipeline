@@ -33,7 +33,7 @@ while :; do
   shift
 done
 R=$1; shift
-. "$(dirname "$0")/gh-read.sh"
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$1" ] || { echo "usage: land-wave.sh [--review] [--person] <owner/repo> <pr>:<sha>[:auto] [...]"; exit 2; }
 M="$(dirname "$0")/merge-pr.sh"
 tries=90; pause=30; mtries=6; mpause=10; rtries=6

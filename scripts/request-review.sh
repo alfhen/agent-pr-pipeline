@@ -6,7 +6,7 @@
 # Prints WAIT <seconds> #<pr> before a wait, then "REVIEWED #<pr> run <id>" (exit 0) or "NO REVIEW #<pr>: <cause>" (exit 1).
 # PIPELINE_TEST_FAST=1 makes the sleeps and the polls short; the WAIT number stays real.
 R=$1; pr=$2; sha=$3
-. "$(dirname "$0")/gh-read.sh"
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$sha" ] || { echo "usage: request-review.sh <owner/repo> <pr> <head sha>"; exit 2; }
 here=$(dirname "$0")
 APP=coderabbitai

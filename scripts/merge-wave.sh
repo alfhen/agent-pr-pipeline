@@ -6,7 +6,7 @@
 person=""
 [ "$1" = "--person" ] && { person=--person; shift; }
 R=$1; shift
-. "$(dirname "$0")/gh-read.sh"
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$1" ] || { echo "usage: merge-wave.sh [--person] <owner/repo> <pr>:<sha>[:auto] [...]"; exit 2; }
 M="$(dirname "$0")/merge-pr.sh"
 tries=6; pause=10

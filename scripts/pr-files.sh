@@ -4,7 +4,7 @@
 # the only place that reads pulls/<n>/files. Exits 1 when the files cannot be read (the reason is on stderr), exit 4 when the list
 # has 3000 files or more: GitHub cuts the list there, so it may miss files.
 R=$1; pr=$2
-. "$(dirname "$0")/gh-read.sh"
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$pr" ] || { echo "usage: pr-files.sh <owner/repo> <pr>" >&2; exit 2; }
 errf=$(mktemp) || { echo "cannot make a temporary file" >&2; exit 1; }
 trap 'rm -f "$errf"' EXIT

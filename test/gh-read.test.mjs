@@ -141,6 +141,8 @@ test('gh_read refuses every form that makes gh api send a request other than GET
     const r = sourced(s, [], `repos/o/r ${a}`)
     assert.equal(r.status, 2, a)
     assert.equal(count(s, 'repos/o/r'), 0, a)
+    const want = /^(-X|--method)|^-iX/.test(a) ? /POST|PATCH|DELETE|PUT/i : /-f|-F|--field|--raw-field|--input/
+    assert.match(r.stderr, want, a)
   }
   for (const a of ['-X GET', '-XGET', '-X=GET', '--method=get', '--method GET']) {
     const s = base(); put(s.fx, `${P}.json`, { ok: 1 })
@@ -236,7 +238,7 @@ test('merge-pr --auto still merges when the first read of repos/<repo> of gate-f
   const r = merge(s, [['repos/o/r', '1', 'gh: Bad Gateway (HTTP 502)']])
   assert.equal(r.code, 0, r.out)
   assert.equal(r.merges, 1)
-  assert.ok(count(s, 'repos/o/r') >= 2)
+  assert.equal(count(s, 'repos/o/r'), 2)
 })
 
 test('merge-pr --auto still merges when the files read of pr-files.sh fails once', () => {
@@ -244,7 +246,7 @@ test('merge-pr --auto still merges when the files read of pr-files.sh fails once
   const r = merge(s, [['repos/o/r/pulls/7/files', '1', 'error connecting to api.github.com']])
   assert.equal(r.code, 0, r.out)
   assert.equal(r.merges, 1)
-  assert.ok(count(s, 'repos/o/r/pulls/7/files') >= 2)
+  assert.equal(count(s, 'repos/o/r/pulls/7/files'), 3) // one failed try, then the gate read and the bot-files read
 })
 
 test('no gh api read is left outside gh_read in the land-path scripts, except the named single writes', () => {

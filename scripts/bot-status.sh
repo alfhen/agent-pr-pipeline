@@ -9,7 +9,7 @@
 # body can hold a finding: not empty, and not a known no-finding text. A review whose id is in the second line of a trusted
 # answer comment of the head, <!-- pipeline-reviews <id>,<id> -->, is not counted. Such a comment starts with <!-- pipeline-bot-answer head=<sha> --> and is by the account from GET /user (trusted-comment.jq). A comment with no such line lists no review. Times are not compared. Exits 1 when a GitHub read fails.
 R=$1; pr=$2
-. "$(dirname "$0")/gh-read.sh"
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$pr" ] || { echo "usage: bot-status.sh <owner/repo> <pr>"; exit 2; }
 here=$(dirname "$0")
 bots="${BOT_LOGINS:-coderabbitai[bot],gitar-bot[bot]}"

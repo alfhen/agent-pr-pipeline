@@ -17,7 +17,7 @@ while [ "${1#--}" != "$1" ]; do
   shift
 done
 R=$1; pr=$2; sha=$3; branch=$4
-. "$(dirname "$0")/gh-read.sh"
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$branch" ] || { echo "usage: merge-pr.sh [--auto] [--person] <owner/repo> <pr> <head sha> <branch>"; exit 2; }
 here=$(dirname "$0")
 tries=6; pause=5

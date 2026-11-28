@@ -20,7 +20,7 @@
 # AGENTS.md, CLAUDE.md and CLAUDE.local.md (at any depth, in any letter case) and docs/goals.md, and in the plugin's own repo (plugin-repo.sh) also the plugin's code folders.
 # The gates come from .github/pipeline.json on the default branch, or from templates/pipeline.json when the repo has no settings file. Both filename and previous_filename count.
 R=$1; pr=$2; scope=
-. "$(dirname "$0")/gh-read.sh"
+source "$(dirname "$0")/gh-read.sh"
 errf=$(mktemp) || { echo "GATE ERROR: cannot make a temporary file"; exit 3; }
 trap 'rm -f "$errf"' EXIT
 # gh writes hints on stderr when it succeeds, so stderr is read only to explain a failure.
