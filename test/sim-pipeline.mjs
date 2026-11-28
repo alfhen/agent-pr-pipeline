@@ -7688,15 +7688,17 @@ await check('an answer agent that finds a moved head stops the item', async () =
   const x = await ahRun({ headMoved: true, newHead: AH_NEW, expectedHead: RW_H })
   ahStopped(x)
   assert.equal(x.reason, `bot answer: head moved (${AH_NEW} is not the expected ${RW_H})`)
+  assert.equal(x.headSha, RW_H)
   const y = await ahRun({ headMoved: false, newHead: AH_NEW, expectedHead: RW_H })
   assert.ok(rwLabels().some(l => l === 'test:AN#bots1' || l === 'verify:AN#bots1'), rwLabels().join(' '))
   assert.doesNotMatch(y.reason || '', /head moved/)
 })
 await check('an answer agent that pushed and then finds a different head stops the item', async () => {
-  const x = await ahRun({ headMoved: true, newHead: AH_NEW, expectedHead: AH_PUSHED })
+  const x = await ahRun({ headMoved: true, newHead: AH_NEW, expectedHead: AH_PUSHED, headSha: AH_PUSHED })
   ahStopped(x)
   assert.equal(x.reason, `bot answer: head moved (${AH_NEW} is not the expected ${AH_PUSHED})`)
   assert.ok(!x.reason.includes(RW_H))
+  assert.equal(x.headSha, AH_PUSHED)
 })
 await check('an answer agent that finds a moved head and gives no expectedHead stops with the pinned head', async () => {
   const x = await ahRun({ headMoved: true, newHead: AH_NEW })
