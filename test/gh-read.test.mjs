@@ -184,6 +184,14 @@ test('a stub that prints one page and exits 1 on all 3 tries gives no stdout and
   assert.equal(ok.stdout, '[{"page":1}]\n')
 })
 
+test('a paginated read that fails with HTTP 502 on stderr is tried 3 times when a page on stdout holds HTTP 404', () => {
+  const s = base()
+  writeFileSync(join(s.bin, 'gh'), '#!/bin/bash\necho x >> "$STUB_DIR/log"\necho \'[{"body":"the call got HTTP 404 here"}]\'\necho "gh: Bad Gateway (HTTP 502)" >&2; exit 1\n')
+  const r = sourced(s, [], '--paginate repos/o/r/issues/7/comments')
+  assert.equal(r.status, 1)
+  assert.equal(readFileSync(join(s.dir, 'log'), 'utf8').split('\n').filter(Boolean).length, 3)
+})
+
 test('a failed read with a body on stdout and the error on stderr keeps both in the printed line', () => {
   const s = base()
   writeFileSync(join(s.bin, 'gh'), '#!/bin/bash\necho \'{"message":"Not Found"}\'\necho "gh: Not Found (HTTP 404)" >&2\nexit 1\n')

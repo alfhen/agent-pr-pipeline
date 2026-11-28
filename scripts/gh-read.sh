@@ -3,6 +3,7 @@
 # last try. Only a transient failure is tried again: the error text holds "error connecting", "connection reset", "timeout",
 # "unexpected EOF" or HTTP 500, 502, 503 or 504. A text that names a 4xx status is final at once, even with one of those phrases, so
 # a 404 keeps meaning "missing". It waits 10 seconds after the first try and 30 after the second (PIPELINE_TEST_FAST=1: no wait).
+# The error text that is classified is the stderr of the try only: the stdout of a --paginate read holds page data that can name any status.
 # It prints the stdout of a try only when that try succeeded, so a failed --paginate read leaves no partial page. When the last try
 # fails it prints no stdout and writes the body and the stderr of that try to stderr, so a caller that reports the stderr still
 # names the cause. Every flag that makes gh api send a request other than GET is refused with exit 2, and nothing is called.
@@ -52,7 +53,7 @@ gh_read() {
     gh api "$@" >"$d/out" 2>"$d/err"; rc=$?
     if [ "$rc" -eq 0 ]; then cat "$d/out"; cat "$d/err" >&2; rm -rf "$d"; return 0; fi
     out=$(cat "$d/out"); err=$(cat "$d/err")
-    if [ "$try" -ge 3 ] || ! gh_read_transient "$out $err"; then break; fi
+    if [ "$try" -ge 3 ] || ! gh_read_transient "$err"; then break; fi
     [ "$PIPELINE_TEST_FAST" = 1 ] || sleep "$pause"
     pause=30; try=$((try + 1))
   done
