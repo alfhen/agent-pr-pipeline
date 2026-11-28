@@ -30,7 +30,7 @@ const setup = (reviews) => {
 const approved = [{ user: { login: 'gitar-bot[bot]' }, state: 'APPROVED', commit_id: HEAD, submitted_at: '2026-01-01T00:00:00Z' }]
 const run = (s, args, extra = {}) => spawnSync('bash', [join(root, 'scripts/wait-bots.sh'), ...args], {
   encoding: 'utf8',
-  env: { ...process.env, PATH: `${join(s.dir, 'bin')}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, WAIT_BOTS_INTERVAL: '0', BOT_LOGINS: 'gitar-bot[bot]', ...extra },
+  env: { ...process.env, PATH: `${join(s.dir, 'bin')}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1', WAIT_BOTS_INTERVAL: '0', BOT_LOGINS: 'gitar-bot[bot]', ...extra },
 })
 const reads = (s) => readFileSync(s.log, 'utf8').split('\n').filter((l) => l === `GET /repos/o/r/pulls/7/reviews?per_page=100`).length
 
@@ -67,7 +67,7 @@ test('a failed status read exits 1', () => {
   put(s.fx, `${P}__pulls__7__reviews.GET.error`, 'fake-gh: server error (HTTP 500)')
   const r = run(s, ['o/r', '7', '3'])
   assert.equal(r.status, 1)
-  assert.equal(reads(s), 1)
+  assert.equal(reads(s), 3)
 })
 
 test('refuses a missing or non-numeric argument', () => {
@@ -105,7 +105,7 @@ const status = (reviews, issueComments = []) => {
   put(s.fx, 'user.json', { login: 'pipeline-bot-account' })
   const r = spawnSync('bash', [join(root, 'scripts/bot-status.sh'), 'o/r', '7'], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${join(s.dir, 'bin')}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log },
+    env: { ...process.env, PATH: `${join(s.dir, 'bin')}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1' },
   })
   assert.equal(r.status, 0, r.stderr)
   return JSON.parse(r.stdout).reviewBodies

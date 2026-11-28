@@ -37,7 +37,7 @@ esac
 }
 const run = s => spawnSync('bash', [join(root, 'scripts/pr-overlap.sh'), 'o/r', '7'], {
   encoding: 'utf8',
-  env: { ...process.env, PATH: `${join(s.dir, 'bin')}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log },
+  env: { ...process.env, PATH: `${join(s.dir, 'bin')}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1' },
 })
 const posts = s => (existsSync(s.log) ? readFileSync(s.log, 'utf8').split('\n') : []).filter(l => l.startsWith('POST '))
 

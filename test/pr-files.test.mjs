@@ -16,7 +16,7 @@ const run = (setup) => {
   mkdirSync(bin); mkdirSync(fx)
   copyFileSync(join(root, 'test/fake-gh'), join(bin, 'gh')); chmodSync(join(bin, 'gh'), 0o755)
   setup(fx)
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: fx }
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: fx, PIPELINE_TEST_FAST: '1' }
   return spawnSync('bash', [join(root, 'scripts/pr-files.sh'), 'o/r', '7'], { env, encoding: 'utf8' })
 }
 

@@ -33,6 +33,7 @@ while :; do
   shift
 done
 R=$1; shift
+. "$(dirname "$0")/gh-read.sh"
 [ -n "$1" ] || { echo "usage: land-wave.sh [--review] [--person] <owner/repo> <pr>:<sha>[:auto] [...]"; exit 2; }
 M="$(dirname "$0")/merge-pr.sh"
 tries=90; pause=30; mtries=6; mpause=10; rtries=6
@@ -41,9 +42,9 @@ tries=90; pause=30; mtries=6; mpause=10; rtries=6
 fetch_checks() {
   local raw
   # gh writes an HTTP error body to stdout, so a failed read must not count as an answer.
-  raw=$(gh api --paginate "repos/$R/commits/$head/check-runs?per_page=100") || return 1
+  raw=$(gh_read --paginate "repos/$R/commits/$head/check-runs?per_page=100") || return 1
   runs=$(jq -s -c '[.[].check_runs[] | {name, status, conclusion, details_url}]' <<<"$raw") || return 1
-  raw=$(gh api --paginate "repos/$R/commits/$head/status?per_page=100") || return 1
+  raw=$(gh_read --paginate "repos/$R/commits/$head/status?per_page=100") || return 1
   sts=$(jq -s -c '[.[].statuses[] | {context, state}]' <<<"$raw") || return 1
 }
 # The CI state of the runs and statuses just fetched: scripts/ci-state.jq.
@@ -57,7 +58,7 @@ wait_ci() {
   local nr=0
   norun=0
   for _ in $(seq 1 "$tries"); do
-    pull=$(gh api "repos/$R/pulls/$pr") || { echo "cannot read #$pr"; exit 5; }
+    pull=$(gh_read "repos/$R/pulls/$pr") || { echo "cannot read #$pr"; exit 5; }
     head=$(jq -r .head.sha <<<"$pull")
     [ "$head" != "$sha" ] && break
     # One unreadable answer is one lost poll, not the end of the wait.
@@ -97,7 +98,7 @@ read_failing() {
 # wait_ci would see the old failure.
 wait_rerun_started() {
   for _ in $(seq 1 "$rtries"); do
-    if st=$(gh api "repos/$R/actions/runs/$1" --jq '"\(.run_attempt) \(.status)"' 2>/dev/null); then
+    if st=$(gh_read "repos/$R/actions/runs/$1" --jq '"\(.run_attempt) \(.status)"' 2>/dev/null); then
       { [ "${st%% *}" != 1 ] || [ "${st#* }" != completed ]; } && return 0
     fi
     sleep "$((pause / 3))"
@@ -111,8 +112,8 @@ trap 'rm -f "$errf"' EXIT
 sj=""
 read_default_settings() {
   local base
-  base=$(gh api "repos/$R" --jq .default_branch 2>/dev/null) || return 1
-  sj=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$R/contents/.github/pipeline.json?ref=refs/heads/$base" 2>"$errf")
+  base=$(gh_read "repos/$R" --jq .default_branch 2>/dev/null) || return 1
+  sj=$(gh_read -H "Accept: application/vnd.github.raw+json" "repos/$R/contents/.github/pipeline.json?ref=refs/heads/$base" 2>"$errf")
   if [ $? -ne 0 ]; then
     case "$sj $(cat "$errf")" in
       *"HTTP 404"*) sj=$(cat "$here/../templates/pipeline.json" 2>/dev/null) || return 1 ;;
@@ -123,7 +124,7 @@ read_default_settings() {
 # The details_url of a check run is text the writing App chooses, so a run id counts only from a github.com URL of this repo.
 runid_def='def runid($r): ("https://github.com/" + ($r | ascii_downcase) + "/actions/runs/") as $p | (.details_url // "" | ascii_downcase) | select(startswith($p)) | ltrimstr($p) | capture("^(?<id>[0-9]+)(/|$)").id;'
 # Prints "<run_attempt|none> <head_sha>" of Actions run $1; fails when the read fails.
-run_info() { gh api "repos/$R/actions/runs/$1" --jq '"\(.run_attempt // "none") \(.head_sha // "none")"' 2>/dev/null; }
+run_info() { gh_read "repos/$R/actions/runs/$1" --jq '"\(.run_attempt // "none") \(.head_sha // "none")"' 2>/dev/null; }
 # Prints the run ids to rerun when every failing check is a known flake, else nothing. Any doubt means no rerun.
 flake_runs() {
   local flakes
@@ -148,17 +149,17 @@ green_parents() {
   gp_ids=$(jq -r --arg r "$R" "$runid_def"'[.failedRuns[] | runid($r)] | unique | .[]' <<<"$ci" 2>/dev/null) || { gp_cause="read failed"; return 1; }
   names=$(jq -r '[.failedRuns[].name] | unique | .[]' <<<"$ci" 2>/dev/null) || { gp_cause="read failed"; return 1; }
   [ -n "$gp_ids" ] && [ -n "$names" ] || { gp_cause="read failed"; return 1; }
-  ps=$(gh api "repos/$R/commits/$sha" --jq '[.parents[].sha] | join(" ")' 2>/dev/null) || { gp_cause="read failed"; return 1; }
+  ps=$(gh_read "repos/$R/commits/$sha" --jq '[.parents[].sha] | join(" ")' 2>/dev/null) || { gp_cause="read failed"; return 1; }
   read -ra pa <<<"$ps"
   [ "${#pa[@]}" = 2 ] || { gp_cause="head does not have two parents"; return 1; }
-  base=$(gh api "repos/$R" --jq .default_branch 2>/dev/null) && [ -n "$base" ] || { gp_cause="read failed"; return 1; }
-  bsha=$(gh api "repos/$R/branches/$base" --jq .commit.sha 2>/dev/null) && [ -n "$bsha" ] || { gp_cause="read failed"; return 1; }
+  base=$(gh_read "repos/$R" --jq .default_branch 2>/dev/null) && [ -n "$base" ] || { gp_cause="read failed"; return 1; }
+  bsha=$(gh_read "repos/$R/branches/$base" --jq .commit.sha 2>/dev/null) && [ -n "$bsha" ] || { gp_cause="read failed"; return 1; }
   if [ "${pa[1]}" != "$bsha" ]; then
     if [ "${pa[0]}" = "$bsha" ]; then gp_cause="first parent is the default branch head"; else gp_cause="no parent is the default branch head"; fi
     return 1
   fi
   for p in "${pa[@]}"; do
-    pruns=$(gh api --paginate "repos/$R/commits/$p/check-runs?filter=all&per_page=100" 2>/dev/null) || { gp_cause="read failed"; return 1; }
+    pruns=$(gh_read --paginate "repos/$R/commits/$p/check-runs?filter=all&per_page=100" 2>/dev/null) || { gp_cause="read failed"; return 1; }
     pruns=$(jq -s -c '[.[].check_runs[] | {name, status, conclusion}]' <<<"$pruns" 2>/dev/null) || { gp_cause="read failed"; return 1; }
     while IFS= read -r n; do
       v=$(jq -r --arg n "$n" '[.[] | select(.name == $n)] as $m
@@ -214,7 +215,7 @@ infra_runs() {
     # The head is tested first: the details_url of a check is chosen by the App that wrote it.
     [ "$rsha" = "$sha" ] || { ir_cause="run $id is not a run of the head"; return 1; }
     [ "$att" = 1 ] || { ir_cause="run $id has run_attempt $att"; return 1; }
-    raw=$(gh api --paginate "repos/$R/actions/runs/$id/jobs?per_page=100" 2>/dev/null) || { ir_cause="cannot read the jobs of run $id"; return 1; }
+    raw=$(gh_read --paginate "repos/$R/actions/runs/$id/jobs?per_page=100" 2>/dev/null) || { ir_cause="cannot read the jobs of run $id"; return 1; }
     verdict=$(jq -s -r --arg id "$id" "$infra_jq" <<<"$raw" 2>/dev/null) && [ -n "$verdict" ] || { ir_cause="cannot read the jobs of run $id"; return 1; }
     IFS=$'\t' read -r tag a b <<<"$verdict"
     [ "$tag" = ok ] || { ir_cause=$a; return 1; }
@@ -261,7 +262,7 @@ ask_review() {
   st=$(bash "$here/bot-status.sh" "$R" "$pr") || { echo "STOP #$pr: cannot read the bot status"; exit 5; }
   status_head "$st"
   if [ "$(jq -r '(.approvedBy | length) > 0' <<<"$st")" = true ]; then
-    failed=$(gh api --paginate "repos/$R/commits/$sha/check-runs?per_page=100") || { echo "STOP #$pr: cannot read the check runs"; exit 5; }
+    failed=$(gh_read --paginate "repos/$R/commits/$sha/check-runs?per_page=100") || { echo "STOP #$pr: cannot read the check runs"; exit 5; }
     # Same rule as fourthWhy in bot-approval.jq: only the newest bot run counts.
     failed=$(jq -s '[.[].check_runs[] | select((.app.slug // "") == "coderabbitai" and .started_at != null)] | sort_by(.started_at) | last | (. != null and .conclusion == "success" and (.output.title // "") == "Review failed")' <<<"$failed") || { echo "STOP #$pr: cannot read the check runs"; exit 5; }
     [ "$failed" = true ] || return 0
@@ -283,7 +284,7 @@ for arg in "$@"; do parse_arg; done
 for arg in "$@"; do
   parse_arg
   auto=""; [ "$suffix" = auto ] && auto=--auto
-  pull=$(gh api "repos/$R/pulls/$pr") || { echo "cannot read #$pr"; exit 5; }
+  pull=$(gh_read "repos/$R/pulls/$pr") || { echo "cannot read #$pr"; exit 5; }
   read -r pmerged pstate phead <<<"$(jq -r '"\(.merged // false) \(.state // "open") \(.head.sha)"' <<<"$pull")"
   if [ "$pmerged" = true ]; then
     [ "$phead" = "$sha" ] || { echo "STOP #$pr: merged at ${phead:0:7}, not at the checked ${sha:0:7}. A person looks at the commits that were merged."; exit 5; }
@@ -293,7 +294,7 @@ for arg in "$@"; do
   [ "$pstate" = closed ] && { echo "STOP #$pr: closed, not merged"; exit 5; }
   wait_ci
   for _ in $(seq 1 "$mtries"); do
-    pull=$(gh api "repos/$R/pulls/$pr") || { echo "cannot read #$pr"; exit 5; }
+    pull=$(gh_read "repos/$R/pulls/$pr") || { echo "cannot read #$pr"; exit 5; }
     read -r head branch state <<<"$(jq -r '.head.sha + " " + .head.ref + " " + (if .mergeable == true then "MERGEABLE" elif .mergeable == false then "CONFLICTING" else "UNKNOWN" end)' <<<"$pull")"
     [ "$state" != "UNKNOWN" ] && break
     sleep "$mpause"
