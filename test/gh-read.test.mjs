@@ -279,5 +279,9 @@ test('with PIPELINE_TEST_FAST=1 a failed read does not wait', () => {
 test('a read whose output copy fails returns nonzero', () => {
   const s = base(); put(s.fx, 'repos__o__r.json', { a: 1 })
   assert.equal(sourced(s, [], 'repos/o/r').status, 0)
-  assert.notEqual(sourced(s, [], 'repos/o/r >&- 2>/dev/null').status, 0)
+  // A FIFO with no reader makes the write fail with EPIPE. A closed fd 1 does not: on Linux the temp file of gh_read takes fd 1.
+  // exec, not a redirection on the call: bash keeps a saved copy of fd 3 for a call redirection, and that copy is a reader.
+  const fifo = join(s.dir, 'fifo'); spawnSync('mkfifo', [fifo])
+  const cmd = `source scripts/gh-read.sh; exec 3<>${fifo} >${fifo} 3>&-; gh_read repos/o/r 2>/dev/null`
+  assert.notEqual(spawnSync('bash', ['-c', cmd], { cwd: root, env: env(s, []), encoding: 'utf8' }).status, 0)
 })

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Source this file. gh_read <arguments after "gh api"> runs a read of the GitHub API up to 3 times and returns the exit code of the
-# last try. Only a transient failure is tried again: the error text holds "error connecting", "connection reset", "timeout",
+# last try, or 1 when the copy of the stdout of a successful try fails. Only a transient failure is tried again: the error text holds
+# "error connecting", "connection reset", "timeout",
 # "unexpected EOF" or HTTP 500, 502, 503 or 504. A text that names a 4xx status is final at once, even with one of those phrases, so
 # a 404 keeps meaning "missing". It waits 10 seconds after the first try and 30 after the second (PIPELINE_TEST_FAST=1: no wait).
 # The error text that is classified is the stderr of the try only: the stdout of a --paginate read holds page data that can name any status.
