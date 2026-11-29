@@ -6,6 +6,7 @@
 # Prints WAIT <seconds> #<pr> before a wait, then "REVIEWED #<pr> run <id>" (exit 0) or "NO REVIEW #<pr>: <cause>" (exit 1).
 # PIPELINE_TEST_FAST=1 makes the sleeps and the polls short; the WAIT number stays real.
 R=$1; pr=$2; sha=$3
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$sha" ] || { echo "usage: request-review.sh <owner/repo> <pr> <head sha>"; exit 2; }
 here=$(dirname "$0")
 APP=coderabbitai
@@ -17,21 +18,21 @@ trap 'rm -rf "$tmp"' EXIT
 # Dates are compared as epoch seconds, so a fraction of a second in a fixture or an answer cannot change the order.
 epoch='def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;'
 
-pull=$(gh api "repos/$R/pulls/$pr") || no_review "cannot read the pull request"
+pull=$(gh_read "repos/$R/pulls/$pr") || no_review "cannot read the pull request"
 head=$(jq -r .head.sha <<<"$pull") || no_review "unexpected pull request answer"
 [ "$head" = "$sha" ] || no_review "the head is ${head:0:7}, not the checked ${sha:0:7}"
-user=$(gh api user --jq .login) && [ -n "$user" ] || no_review "cannot read the user from GET /user"
-gh api --paginate "repos/$R/commits/$sha/check-suites?per_page=100" >"$tmp/suites" || no_review "cannot read the check suites"
+user=$(gh_read user --jq .login) && [ -n "$user" ] || no_review "cannot read the user from GET /user"
+gh_read --paginate "repos/$R/commits/$sha/check-suites?per_page=100" >"$tmp/suites" || no_review "cannot read the check suites"
 push=$(jq -s -r -L "$here" 'include "review-request"; pushTime([.[].check_suites[]]) // ""' "$tmp/suites") || no_review "cannot read the push time"
 [ -n "$push" ] || no_review "the head has no check suite, so there is no push time"
 count=0; mine=0; any=0
 # Reads the requests again at every call, so a request made by hand while the script waits is counted. Keeps the larger values.
 refresh() {
   local c m a
-  gh api --paginate "repos/$R/issues/$pr/comments?per_page=100" >"$tmp/pr-comments" || no_review "cannot read the comments of the pull request"
+  gh_read --paginate "repos/$R/issues/$pr/comments?per_page=100" >"$tmp/pr-comments" || no_review "cannot read the comments of the pull request"
   local since
   since=$(jq -n -r 'now - 3900 | todate')
-  gh api --paginate "repos/$R/issues/comments?since=$since&sort=created&direction=desc&per_page=100" >"$tmp/repo-comments" || no_review "cannot read the comments of the repo"
+  gh_read --paginate "repos/$R/issues/comments?since=$since&sort=created&direction=desc&per_page=100" >"$tmp/repo-comments" || no_review "cannot read the comments of the repo"
   read -r c m a <<<"$(jq -n -r -L "$here" --arg user "$user" --arg push "$push" --slurpfile pc "$tmp/pr-comments" --slurpfile rc "$tmp/repo-comments" \
     "include \"review-request\"; $epoch"'
     ($pc | add // []) as $c | ($rc | add // []) as $r | ($push | t) as $p
@@ -62,7 +63,7 @@ post_request() {
     waited=$any
   done
   # The wait can last an hour, so a push during it must not get a request for the old head.
-  head=$(gh api "repos/$R/pulls/$pr" --jq .head.sha) || no_review "cannot read the pull request"
+  head=$(gh_read "repos/$R/pulls/$pr" --jq .head.sha) || no_review "cannot read the pull request"
   [ "$head" = "$sha" ] || no_review "the head is ${head:0:7}, not the checked ${sha:0:7}"
   out=$(gh api -X POST "repos/$R/issues/$pr/comments" -f body="$text") || no_review "cannot post the request"
   mine=$(jq -r "$epoch"' .created_at | t' <<<"$out" 2>/dev/null) && [ -n "$mine" ] || no_review "the answer to the request has no created_at"
@@ -75,7 +76,7 @@ follow() {
   local q=$1 i=0 run now expired
   while :; do
     i=$((i + 1))
-    gh api --paginate "repos/$R/commits/$sha/check-runs?per_page=100" >"$tmp/runs" || no_review "cannot read the check runs"
+    gh_read --paginate "repos/$R/commits/$sha/check-runs?per_page=100" >"$tmp/runs" || no_review "cannot read the check runs"
     run=$(jq -s -c -L "$here" --argjson q "$q" --argjson window "$window" --arg app "$APP" "include \"review-request\"; $epoch"'
       [.[].check_runs[] | select((.app.slug // "") == $app and .started_at != null and (.started_at | t) > $q and (.started_at | t) < $q + $window)]
       | sort_by(.started_at | t) | last // null' "$tmp/runs") || no_review "cannot read the check runs"

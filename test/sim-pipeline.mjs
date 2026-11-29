@@ -7455,8 +7455,8 @@ await check("RW-13b an answer run that stops with counts above 0 holds the answe
   assert.doesNotMatch(c.reason, /undefined/)
   assert.equal(c.reason, base)
 })
-await check('RW-14 an answer item without prNumber, or with landFix, resume, skipImpl or quick, throws before any agent', async () => {
-  const bad = [[rwItem({ prNumber: undefined }), 'prNumber'], [rwItem({ landFix: true }), 'landFix'], [rwItem({ resume: { history: [] } }), 'resume'], [rwItem({ skipImpl: true }), 'skipImpl'], [rwItem({ quick: { issue: 5 } }), 'quick']]
+await check('RW-14 an answer item without prNumber, or with landFix, resume or skipImpl, throws before any agent', async () => {
+  const bad = [[rwItem({ prNumber: undefined }), 'prNumber'], [rwItem({ landFix: true }), 'landFix'], [rwItem({ resume: { history: [] } }), 'resume'], [rwItem({ skipImpl: true }), 'skipImpl']]
   for (const [item, field] of bad) {
     await assert.rejects(simulate({ ...base, prs: [item] }), e => e.message.includes('AN') && e.message.includes(field), field)
     assert.deepEqual(calls, [])
@@ -7671,4 +7671,195 @@ await check('EW16-8 evalsRules has one real-input rule that the writer and both 
 await check('EW16-9 agents/evals-writer.md states the real-input rule', async () => {
   const t = readFileSync('agents/evals-writer.md', 'utf8')
   assert.ok(t.split(/\n/).some(x => /real file/i.test(x) && /default branch/.test(x) && /behaviour/.test(x) && /error path/.test(x) && /notes/.test(x)))
+})
+
+// AH: an answer agent that finds a moved head stops the item.
+const AH_NEW = 'b'.repeat(40)
+const AH_PUSHED = 'c'.repeat(40)
+const ahRun = answer => rwRun(rwItem(), { hook: (p, o) => o.label === 'botanswer:AN' ? { codeChanged: true, headSha: RW_H, closesIssues: [], notes: 'n', worktree: '/wt/AN', ...answer } : undefined })
+const ahStopped = x => {
+  const l = rwLabels()
+  const at = l.indexOf('botanswer:AN')
+  assert.ok(at >= 0)
+  assert.equal(x.ready, false)
+  assert.ok(!l.slice(at + 1).some(y => /^(test|verify|botreview):AN/.test(y)), l.join(' '))
+}
+await check('an answer agent that finds a moved head stops the item', async () => {
+  const x = await ahRun({ headMoved: true, newHead: AH_NEW, expectedHead: RW_H })
+  ahStopped(x)
+  assert.equal(x.reason, `bot answer: head moved (${AH_NEW} is not the expected ${RW_H})`)
+  assert.equal(x.headSha, RW_H)
+  const y = await ahRun({ headMoved: false, newHead: AH_NEW, expectedHead: RW_H })
+  assert.ok(rwLabels().some(l => l === 'test:AN#bots1' || l === 'verify:AN#bots1'), rwLabels().join(' '))
+  assert.doesNotMatch(y.reason || '', /head moved/)
+})
+await check('an answer agent that pushed and then finds a different head stops the item', async () => {
+  const x = await ahRun({ headMoved: true, newHead: AH_NEW, expectedHead: AH_PUSHED, headSha: AH_PUSHED })
+  ahStopped(x)
+  assert.equal(x.reason, `bot answer: head moved (${AH_NEW} is not the expected ${AH_PUSHED})`)
+  assert.ok(!x.reason.includes(RW_H))
+  assert.equal(x.headSha, AH_PUSHED)
+})
+await check('an answer agent that stops without a push returns the pinned head, not a local commit', async () => {
+  const x = await ahRun({ headMoved: true, codeChanged: false, newHead: AH_NEW, expectedHead: RW_H, headSha: AH_PUSHED })
+  ahStopped(x)
+  assert.equal(x.headSha, RW_H)
+})
+await check('an answer agent that finds a moved head and gives no expectedHead stops with the pinned head', async () => {
+  const x = await ahRun({ headMoved: true, newHead: AH_NEW })
+  ahStopped(x)
+  assert.equal(x.reason, `bot answer: head moved (${AH_NEW} is not the expected ${RW_H})`)
+  assert.doesNotMatch(x.reason, /undefined/)
+})
+
+// RS: landState summarizes final CI and bot facts of a ready PR.
+const rsEnd = (id, { state, approvedBy, head, ciExit, ciOut } = {}) => (p, o) => {
+  if (o.label === `io:${id}#endstatus`) return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: head || endHead(id), approvedBy, seenHead: [], openThreads: 0, pending: [], reviewBodies: 0 }) })
+  if (o.label === `io:${id}#endci`) return ioWrap(o.label, ciExit ? { exitCode: ciExit, output: ciOut } : { exitCode: 0, output: JSON.stringify({ head: head || endHead(id), state, failed: state === 'failure' ? ['unit'] : [], timedOut: false }) })
+  return undefined
+}
+const rsRun = async (opts, id = 'C1') => (await hooked(only(id), rsEnd(id, opts)))[id]
+await check('a ready PR with pending CI has landState waiting for CI', async () => {
+  const x = await rsRun({ state: 'pending', approvedBy: [] })
+  assert.equal(x.ci.state, 'pending')
+  assert.deepEqual(x.approvedBy, [])
+  assert.equal(x.ready, true)
+  assert.equal(x.landState, 'waiting for CI')
+})
+await check('a ready PR with green CI and no approval has landState waiting for a bot', async () => {
+  const x = await rsRun({ state: 'success', approvedBy: [] })
+  assert.equal(x.ci.state, 'success')
+  assert.equal(x.approvedBy.length, 0)
+  assert.equal(x.ready, true)
+  assert.equal(x.landState, 'waiting for a bot')
+})
+await check('a ready PR with green CI and one approval has landState CI green and bot cleared', async () => {
+  const x = await rsRun({ state: 'success', approvedBy: ['gitar-bot'] })
+  assert.equal(x.ci.state, 'success')
+  assert.equal(x.approvedBy.length, 1)
+  assert.equal(x.ready, true)
+  assert.equal(x.landState, 'CI green and bot cleared')
+  assert.deepEqual(calls.map(c => c.label).filter(l => l.startsWith('io:C1#end')), ['io:C1#endstatus', 'io:C1#endci'])
+})
+await check('a ready PR with no CI runs has landState no CI runs', async () => {
+  const x = await rsRun({ state: 'noRuns', approvedBy: ['gitar-bot'] })
+  assert.equal(x.ci.state, 'noRuns')
+  assert.equal(x.approvedBy.length, 1)
+  assert.equal(x.ready, true)
+  assert.equal(x.landState, 'no CI runs')
+})
+await check('end facts with ci null give landState unknown', async () => {
+  assert.ok(src.includes('approvedBy: null, ci: null }'))
+  const start = src.indexOf('function landStateOf')
+  assert.ok(start >= 0)
+  const end = src.indexOf('\n}\n', start) + 2
+  const f = new Function(src.slice(start, end) + '\nreturn landStateOf')()
+  const v = f({ ok: true, head: 'h', approvedBy: null, ci: null })
+  assert.equal(typeof v, 'string')
+  assert.equal(v, 'unknown')
+  assert.equal(f({ ok: true, head: 'h', approvedBy: null, ci: { state: 'pending', failed: [] } }), 'waiting for CI')
+})
+await check('a red-CI stop has landState CI failed and keeps ready false', async () => {
+  const x = await landRun({ ciFail: ['C1'] }, only('C1'))
+  assert.equal(x.C1.ci.state, 'failure')
+  assert.equal(x.C1.ready, false)
+  assert.ok(x.C1.reason.startsWith('CI failed on the head'), x.C1.reason)
+  assert.equal(x.C1.landState, 'CI failed')
+  const b = await k7Run(kLandPr(), { cfg: [['landOutput', 'LA'], ['threads', 'LA'], ['ciFail', 'LA']], bad: false })
+  assert.equal(b.LA.ci.state, 'failure')
+  assert.equal(b.LA.ready, false)
+  assert.ok(b.LA.reason.startsWith('CI failed on the head'), b.LA.reason)
+  assert.equal(b.LA.landState, 'CI failed')
+  const hook = (p, o) => o.label === 'io:AN#endci' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: RW_H2, state: 'failure', failed: ['unit'], timedOut: false }) }) : undefined
+  const c = await rwRun(rwItem(), { hook })
+  assert.equal(c.ci.state, 'failure')
+  assert.equal(c.ready, false)
+  assert.ok(c.reason.startsWith('CI failed on the head'), c.reason)
+  assert.equal(c.landState, 'CI failed')
+})
+await check('a stop with unreadable final facts has no landState', async () => {
+  const a = await rsRun({ state: 'success', approvedBy: ['gitar-bot'], head: 'sha-other' })
+  assert.equal(a.ready, false)
+  assert.ok(a.reason.includes('final facts: head moved'), a.reason)
+  assert.equal('landState' in a, false)
+  const b = await rsRun({ state: 'success', approvedBy: ['gitar-bot'], ciExit: 3, ciOut: 'wait-ci: cannot read check runs, gave up after 3 tries' })
+  assert.equal(b.ready, false)
+  assert.ok(b.reason.includes('final facts: cannot read the CI state'), b.reason)
+  assert.equal('landState' in b, false)
+})
+await check('an answer stop with open reviews left still carries ci and landState', async () => {
+  const a = await rwRun(rwItem(), { codeChanged: false, end: [0, 1] })
+  assert.equal(a.ready, false)
+  assert.match(a.reason, /remain after the answer agent/)
+  assert.equal(a.landState, 'waiting for a bot')
+  assert.ok(a.ci)
+  assert.ok(Array.isArray(a.approvedBy))
+})
+await check('the answer and land-fix results carry landState', async () => {
+  const a = await rwRun(rwItem(), {})
+  assert.equal(a.ready, true)
+  assert.equal(a.landState, 'waiting for a bot')
+  const b = await k7Run(kLandPr(), { bad: false })
+  assert.equal(b.LA.ready, true)
+  assert.equal(b.LA.landState, 'CI green and bot cleared')
+})
+
+// AQ: an answer run works for a quick-fix PR; its brief comes from the issue, never from a plan.
+const aqHead = 'c'.repeat(40)
+const aqItem = (id, issue) => ({ id, quick: { issue }, answer: true, prNumber: 800 + issue, headSha: aqHead, branch: `fix/${id}` })
+// rwHook answers for the id AN only, so each item's label is mapped to AN and its result goes back under the real label.
+const aqHook = (items, getOverride) => {
+  const inner = rwHook({ codeChanged: false, start: aqHead, answerHead: aqHead })
+  return (p, o) => {
+    if (getOverride && /^io:[^#]+#get$/.test(o.label)) return ioWrap(o.label, getOverride)
+    const m = /^([a-z]+):(\w+)(#.*)?$/.exec(o.label)
+    if (!m || !items.some(it => it.id === m[2])) return undefined
+    return inner(p, { ...o, label: `${m[1]}:AN${m[3] || ''}` })
+  }
+}
+const aqRun = async (items, stored, getOverride) => {
+  for (const it of items) briefs[it.id] = stored[it.id]
+  try {
+    const out = await hookedOut(items, aqHook(items, getOverride), { plan: undefined, botWaitMinutes: 0 })
+    return Object.fromEntries(out.prs.map(x => [x.id, x]))
+  } finally { for (const it of items) delete briefs[it.id] }
+}
+const AQ_BRIEF = 'Touches: src/aq.js\nAcceptance: a test for the answer run of a quick fix.\nRisk: low'
+const aqNoBuild = /^(triage|product|implement|evals|review|docs):/
+
+await check('an answer run for a quick fix reads the stored brief and answers the bots', async () => {
+  const res = await aqRun([aqItem('Q896', 896)], { Q896: AQ_BRIEF })
+  assert.equal(res.Q896.ready, true, res.Q896.reason)
+  const ans = calls.find(c => c.label === 'botanswer:Q896')
+  assert.ok(ans, 'the answer agent ran')
+  assert.ok(ans.prompt.includes(AQ_BRIEF))
+  assert.equal(calls.filter(c => c.label === 'io:Q896#get').length, 1)
+  assert.ok(!calls.some(c => aqNoBuild.test(c.label)), calls.map(c => c.label).join(' '))
+})
+
+await check('an answer run for a quick fix whose stored brief is missing stops without triage', async () => {
+  const miss = { exitCode: 1, output: 'quick-brief: no trusted brief on issue 896' }
+  const res = await aqRun([aqItem('Q896', 896)], { Q896: undefined }, miss)
+  const get = calls.filter(c => c.label === 'io:Q896#get')
+  assert.equal(get.length, 1)
+  assert.equal(res.Q896.ready, false)
+  assert.match(res.Q896.reason, /^quick brief not found/)
+  assert.ok(res.Q896.reason.includes('no trusted brief on issue 896'), res.Q896.reason)
+  assert.ok(!calls.some(c => aqNoBuild.test(c.label) || c.label.startsWith('botanswer:')), calls.map(c => c.label).join(' '))
+})
+
+await check('two answer items of quick fixes with the same touched file both run, while the same items without answer overlap', async () => {
+  const stored = { Q1: AQ_BRIEF, Q2: AQ_BRIEF }
+  assert.ok(Object.values(stored).every(t => /^Touches: .*src\/aq\.js/m.test(t)))
+  const res = await aqRun([aqItem('Q1', 1), aqItem('Q2', 2)], stored)
+  for (const id of ['Q1', 'Q2']) {
+    assert.ok(calls.some(c => c.label === `botanswer:${id}`), id)
+    assert.equal(res[id].ready, true, res[id].reason)
+    assert.ok(!String(res[id].reason || '').includes('touches overlap'))
+  }
+  briefs.Q1 = briefs.Q2 = AQ_BRIEF
+  try {
+    const plain = await simulate({ ...quickBase, prs: [aqItem('Q1', 1), aqItem('Q2', 2)].map(it => ({ ...it, answer: undefined })) })
+    assert.equal(plain.Q2.reason, 'quick fix: touches overlap with Q1 (src/aq.js); run it in a later wave')
+  } finally { delete briefs.Q1; delete briefs.Q2 }
 })

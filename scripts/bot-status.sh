@@ -9,6 +9,7 @@
 # body can hold a finding: not empty, and not a known no-finding text. A review whose id is in the second line of a trusted
 # answer comment of the head, <!-- pipeline-reviews <id>,<id> -->, is not counted. Such a comment starts with <!-- pipeline-bot-answer head=<sha> --> and is by the account from GET /user (trusted-comment.jq). A comment with no such line lists no review. Times are not compared. Exits 1 when a GitHub read fails.
 R=$1; pr=$2
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$pr" ] || { echo "usage: bot-status.sh <owner/repo> <pr>"; exit 2; }
 here=$(dirname "$0")
 bots="${BOT_LOGINS:-coderabbitai[bot],gitar-bot[bot]}"
@@ -21,15 +22,15 @@ done
 tmp=$(mktemp -d) || fail "cannot make a temporary folder"
 trap 'rm -rf "$tmp"' EXIT
 
-user=$(gh api user --jq .login) || fail "cannot read GET /user"
+user=$(gh_read user --jq .login) || fail "cannot read GET /user"
 [ -n "$user" ] || fail "GET /user returned no login"
-pull=$(gh api "repos/$R/pulls/$pr") || fail "cannot read the pull request"
+pull=$(gh_read "repos/$R/pulls/$pr") || fail "cannot read the pull request"
 head=$(jq -r .head.sha <<<"$pull") || fail "unexpected pull request answer"
-gh api --paginate "repos/$R/commits/$head/check-runs?per_page=100" >"$tmp/checks" || fail "cannot read the check runs"
-gh api --paginate "repos/$R/commits/$head/check-suites?per_page=100" >"$tmp/suites" || fail "cannot read the check suites"
-gh api --paginate "repos/$R/pulls/$pr/reviews?per_page=100" >"$tmp/reviews" || fail "cannot read the reviews"
-gh api --paginate "repos/$R/pulls/$pr/comments?per_page=100" >"$tmp/comments" || fail "cannot read the review comments"
-gh api --paginate "repos/$R/issues/$pr/comments?per_page=100" >"$tmp/issue-comments" || fail "cannot read the PR comments"
+gh_read --paginate "repos/$R/commits/$head/check-runs?per_page=100" >"$tmp/checks" || fail "cannot read the check runs"
+gh_read --paginate "repos/$R/commits/$head/check-suites?per_page=100" >"$tmp/suites" || fail "cannot read the check suites"
+gh_read --paginate "repos/$R/pulls/$pr/reviews?per_page=100" >"$tmp/reviews" || fail "cannot read the reviews"
+gh_read --paginate "repos/$R/pulls/$pr/comments?per_page=100" >"$tmp/comments" || fail "cannot read the review comments"
+gh_read --paginate "repos/$R/issues/$pr/comments?per_page=100" >"$tmp/issue-comments" || fail "cannot read the PR comments"
 
 # The changed files are read only for the clean review, which is CodeRabbit's. null means they could not be read.
 echo null >"$tmp/files"

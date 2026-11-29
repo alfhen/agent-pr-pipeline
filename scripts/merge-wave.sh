@@ -6,6 +6,7 @@
 person=""
 [ "$1" = "--person" ] && { person=--person; shift; }
 R=$1; shift
+source "$(dirname "$0")/gh-read.sh"
 [ -n "$1" ] || { echo "usage: merge-wave.sh [--person] <owner/repo> <pr>:<sha>[:auto] [...]"; exit 2; }
 M="$(dirname "$0")/merge-pr.sh"
 tries=6; pause=10
@@ -16,7 +17,7 @@ for arg in "$@"; do
   [ "$pr" != "$arg" ] && [ -n "$sha" ] && { [ "$suffix" = auto_none ] || [ "$suffix" = auto ]; } || { echo "need <pr>:<sha> or <pr>:<sha>:auto, got $arg"; exit 2; }
   auto=""; [ "$suffix" = auto ] && auto=--auto
   for _ in $(seq 1 "$tries"); do
-    pull=$(gh api "repos/$R/pulls/$pr") || { echo "STOP #$pr cannot be read"; exit 3; }
+    pull=$(gh_read "repos/$R/pulls/$pr") || { echo "STOP #$pr cannot be read"; exit 3; }
     read -r branch state <<<"$(jq -r '.head.ref + " " + (if .mergeable == true then "MERGEABLE" elif .mergeable == false then "CONFLICTING" else "UNKNOWN" end)' <<<"$pull")"
     [ "$state" != "UNKNOWN" ] && break
     sleep "$pause"
