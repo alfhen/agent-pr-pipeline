@@ -51,7 +51,12 @@ gh_read() {
   d=$(mktemp -d) || { echo "gh_read: cannot make a temporary folder" >&2; return 1; }
   while :; do
     gh api "$@" >"$d/out" 2>"$d/err"; rc=$?
-    if [ "$rc" -eq 0 ]; then cat "$d/out"; cat "$d/err" >&2; rm -rf "$d"; return 0; fi
+    if [ "$rc" -eq 0 ]; then
+      cat "$d/out" || rc=1
+      cat "$d/err" >&2
+      rm -rf "$d"
+      return "$rc"
+    fi
     out=$(cat "$d/out"); err=$(cat "$d/err")
     if [ "$try" -ge 3 ] || ! gh_read_transient "$err"; then break; fi
     [ "$PIPELINE_TEST_FAST" = 1 ] || sleep "$pause"

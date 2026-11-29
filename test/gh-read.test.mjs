@@ -275,3 +275,9 @@ test('with PIPELINE_TEST_FAST=1 a failed read does not wait', () => {
   assert.equal(count(s, 'repos/o/r'), 3)
   assert.ok(Date.now() - t < 5000)
 })
+
+test('a read whose output copy fails returns nonzero', () => {
+  const s = base(); put(s.fx, 'repos__o__r.json', { a: 1 })
+  assert.equal(sourced(s, [], 'repos/o/r').status, 0)
+  assert.notEqual(sourced(s, [], 'repos/o/r >&- 2>/dev/null').status, 0)
+})
