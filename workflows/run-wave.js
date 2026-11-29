@@ -85,17 +85,17 @@ const STEPS = Object.assign({
 if (!REPO || !TMP || !Array.isArray(A.prs)) throw new Error('args needs repo, tmp, plan and prs')
 if (!PLAN && !A.prs.every(pr => pr.quick)) throw new Error('args needs plan, unless every PR is a quick fix')
 for (const pr of A.prs) {
-  if (!pr.answer) continue
-  if (!Number.isInteger(pr.prNumber) || pr.prNumber < 1) throw new Error(`prs[${pr.id}].answer needs prNumber: the PR to answer`)
-  for (const field of ['landFix', 'resume', 'skipImpl', 'quick']) if (pr[field]) throw new Error(`prs[${pr.id}].answer cannot be combined with ${field}`)
-}
-for (const pr of A.prs) {
   if (!pr.quick) continue
   if (!Number.isInteger(pr.quick.issue) || pr.quick.issue < 1) throw new Error(`prs[${pr.id}].quick needs issue: the issue number`)
   pr.id = pr.id || `Q${pr.quick.issue}`
   pr.branch = pr.branch || `fix/issue-${pr.quick.issue}`
   pr.titleFromIssue = !pr.title
   pr.title = pr.title || `Quick fix for issue #${pr.quick.issue}`
+}
+for (const pr of A.prs) {
+  if (!pr.answer) continue
+  if (!Number.isInteger(pr.prNumber) || pr.prNumber < 1) throw new Error(`prs[${pr.id}].answer needs prNumber: the PR to answer`)
+  for (const field of ['landFix', 'resume', 'skipImpl']) if (pr[field]) throw new Error(`prs[${pr.id}].answer cannot be combined with ${field}`)
 }
 // prs[].evals is the raw input: it moves to evalsIn so no prompt shows a list that is not accepted. pr.evals is set only by runPRSteps.
 for (const pr of A.prs) { pr.evalsIn = pr.evals; delete pr.evals }
@@ -1093,6 +1093,19 @@ async function endFacts(pr, n, expected) {
   return { ok: true, ...facts }
 }
 
+// Reads only its argument and must stay free of outer names: the sim evaluates this text alone.
+function landStateOf(end) {
+  const ci = end && end.ci
+  if (!ci) return 'unknown'
+  if (ci.state === 'failure') return 'CI failed'
+  if (ci.state === 'pending') return 'waiting for CI'
+  if (ci.state === 'noRuns') return 'no CI runs'
+  if (ci.state === 'success') return Array.isArray(end.approvedBy) && end.approvedBy.length ? 'CI green and bot cleared' : 'waiting for a bot'
+  return 'unknown'
+}
+// A stop with no readable final facts (end.ci undefined) has no landState.
+const landStateOut = end => end.ci !== undefined ? { landState: landStateOf(end) } : {}
+
 const statusCommand = n => `bash ${PLUGIN_ROOT}/scripts/bot-status.sh ${REPO} ${n}`
 const waitCommand = (n, minutes) => `bash ${PLUGIN_ROOT}/scripts/wait-bots.sh ${REPO} ${n} ${minutes}`
 const waitPrompt = (pr, n) => `Task: wait for the review bots on pull request #${n} in ${REPO}, for at most ${BOT_WAIT_MIN} minutes.
@@ -1260,7 +1273,7 @@ const EDITED = 'quick brief edited by a person'
 async function quickSetup(pr) {
   const stop = (reason, more) => ({ stop: { id: pr.id, ready: false, reason, ...more } })
   if (!PLUGIN_ROOT) return stop('pluginRoot missing: a quick fix needs it to run the brief script')
-  const rerun = !!(pr.skipImpl || pr.resume || pr.landFix)
+  const rerun = !!(pr.skipImpl || pr.resume || pr.landFix || pr.answer)
   const got = await ioCall(pr, `io:${pr.id}#get`, 'quick-brief.sh', `${briefArgs(pr, 'get')} --clear ${briefDir(pr)}`)
   if (got && got.exitCode === 0 && got.output.trim()) return { pr: withBrief(pr, got.output.trim()), minors: [], product: null, triage: null }
   if (got && got.exitCode === 4) return stop(EDITED)
@@ -2237,13 +2250,13 @@ async function runPRSteps(input) {
       if (endTip !== prNow.head) return stopped(wrongBranch(endTip, prNow.head), facts())
       const end = await endFacts(pr, n, a.headSha)
       if (!end.ok && !end.red) return stopped(end.reason, { ...facts(), headSha: end.head || a.headSha, ci: end.ci, approvedBy: end.approvedBy })
-      if (end.openThreads > 0 || end.reviewBodies > 0) return stopped(`nothing was answered: ${end.openThreads} open threads and ${end.reviewBodies} review bodies remain after the answer agent${typeof a.answer.notes === 'string' && a.answer.notes.trim() ? `. Notes: ${a.answer.notes.replace(/\s+/g, ' ').trim()}`.slice(0, ANSWER_NOTES_CUT) : ''}`, { ...facts(), headSha: end.head })
+      if (end.openThreads > 0 || end.reviewBodies > 0) return stopped(`nothing was answered: ${end.openThreads} open threads and ${end.reviewBodies} review bodies remain after the answer agent${typeof a.answer.notes === 'string' && a.answer.notes.trim() ? `. Notes: ${a.answer.notes.replace(/\s+/g, ' ').trim()}`.slice(0, ANSWER_NOTES_CUT) : ''}`, { ...facts(), headSha: end.head, ci: end.ci, approvedBy: end.approvedBy, ...landStateOut(end) })
       const landing = await landFor(pr, n, end.head)
-      if (landing.landRefused) return stopped(landing.landWhy, { ...facts(), headSha: end.head })
-      if (end.red) return stopped(end.reason, { ...facts(), headSha: end.head, ci: end.ci, approvedBy: end.approvedBy, ...landing })
+      if (landing.landRefused) return stopped(landing.landWhy, { ...facts(), headSha: end.head, ci: end.ci, approvedBy: end.approvedBy, ...landStateOut(end) })
+      if (end.red) return stopped(end.reason, { ...facts(), headSha: end.head, ci: end.ci, approvedBy: end.approvedBy, ...landStateOut(end), ...landing })
       return {
         id: pr.id, prNumber: n, ready: true, headSha: end.head, ...landing, untested: untestedOf(pr), notes: a.answer.notes,
-        ci: end.ci, approvedBy: end.approvedBy || a.wait.approvedBy || [], botNotes: a.wait.notes, codeChangedByBots: botCodeChanged(a),
+        ci: end.ci, ...landStateOut(end), approvedBy: end.approvedBy || a.wait.approvedBy || [], botNotes: a.wait.notes, codeChangedByBots: botCodeChanged(a),
         lateMinors, history, ...listOut,
       }
     }
@@ -2259,11 +2272,11 @@ async function runPRSteps(input) {
     const end = await endFacts(pr, n, b.headSha)
     if (!end.ok && !end.red) return stopped(end.reason, { headSha: end.head || b.headSha, codeChangedByBots: botCodeChanged(b), ci: end.ci, approvedBy: end.approvedBy, notes: r.notes, lateMinors, untested: untestedOf(pr) })
     const landing = await landFor(pr, n, end.head)
-    if (landing.landRefused) return stopped(landing.landWhy, { headSha: end.head, codeChangedByBots: botCodeChanged(b), notes: r.notes, lateMinors, untested: untestedOf(pr) })
-    if (end.red) return stopped(end.reason, { headSha: end.head, codeChangedByBots: botCodeChanged(b), ci: end.ci, approvedBy: end.approvedBy, ...landing, notes: r.notes, lateMinors, untested: untestedOf(pr) })
+    if (landing.landRefused) return stopped(landing.landWhy, { headSha: end.head, codeChangedByBots: botCodeChanged(b), ci: end.ci, approvedBy: end.approvedBy, ...landStateOut(end), notes: r.notes, lateMinors, untested: untestedOf(pr) })
+    if (end.red) return stopped(end.reason, { headSha: end.head, codeChangedByBots: botCodeChanged(b), ci: end.ci, approvedBy: end.approvedBy, ...landStateOut(end), ...landing, notes: r.notes, lateMinors, untested: untestedOf(pr) })
     return {
       id: pr.id, prNumber: n, ready: true, headSha: end.head, ...landing, untested: untestedOf(pr), notes: r.notes,
-      ci: end.ci, approvedBy: end.approvedBy || b.wait.approvedBy || [], botNotes: b.wait.notes, codeChangedByBots: botCodeChanged(b),
+      ci: end.ci, ...landStateOut(end), approvedBy: end.approvedBy || b.wait.approvedBy || [], botNotes: b.wait.notes, codeChangedByBots: botCodeChanged(b),
       lateMinors, history, ...listOut,
     }
   }
@@ -2375,7 +2388,7 @@ async function runPRSteps(input) {
   const landing = end.ok || end.red ? await landFor(pr, n, end.head) : {}
   const result = {
     id: pr.id, ready: true, prNumber: n, headSha: end.head || headSha,
-    ...landing, untested: untestedOf(pr), ci: end.ci,
+    ...landing, untested: untestedOf(pr), ci: end.ci, ...landStateOut(end),
     approvedBy: end.approvedBy || (wait && wait.approvedBy) || [], botNotes: wait && wait.notes,
     codeChangedByBots: !!(answer && answer.codeChanged), ...afterBots(b), ...report,
     minorPass: pass.report,
@@ -2491,7 +2504,7 @@ await parallel(A.prs.filter(pr => pr.quick).map(pr => async () => { setupOf[pr.i
 const building = []
 for (const pr of A.prs) {
   const q = setupOf[pr.id]
-  if (!q || q.stop) continue
+  if (!q || q.stop || pr.answer) continue
   const paths = touchesOf(q.pr.quickState.brief)
   const other = building.find(b => b.paths.some(p => paths.includes(p)))
   if (other) {
