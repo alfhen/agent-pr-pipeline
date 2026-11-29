@@ -226,9 +226,9 @@ test('a failed read stops merge-pr.sh with cannot read and no merge call', () =>
 
 test('merge-pr.sh reads each source as its own call, after the gate block, and reads the check runs once', () => {
   const text = readFileSync(join(root, 'scripts/merge-pr.sh'), 'utf8')
-  assert.equal(text.includes('<(gh api'), false)
-  assert.equal(/gh api[^|]*\| *jq/.test(text), false)
-  assert.ok(text.indexOf('gh api user') > text.indexOf('gate-files.sh'))
+  assert.equal(text.includes('<(gh_read'), false)
+  assert.equal(/gh_read[^|]*\| *jq/.test(text), false)
+  assert.ok(text.indexOf('gh_read user') > text.indexOf('gate-files.sh'))
   const r = merge(setup({ reviews: [rv('APPROVED', HEAD)] }))
   merged(r, BOT)
   const once = (re) => assert.equal(r.log.filter((l) => re.test(l)).length, 1, String(re))
