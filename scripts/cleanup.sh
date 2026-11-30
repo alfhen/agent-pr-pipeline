@@ -160,12 +160,18 @@ dirty_submodule() {
   done < <(git -C "$1" ls-files --stage -z 2>/dev/null)
   return 1
 }
-# own_git_state: 0 when the git folder of a worktree holds what a patch cannot: submodule git folders (they can hold commits that no remote has)
-# or per-worktree refs. Forced removal would delete them.
+# own_git_state: 0 when the worktree holds what a patch cannot: submodule repos (they can hold commits that no remote has), in the git
+# folder or in place as a .git file or folder at a gitlink path (the rule of git's validate_no_submodules), or per-worktree refs.
+# Forced removal would delete them.
 own_git_state() {
-  local g r
+  local g r rec s
   g=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
   [ -d "$g/modules" ] && return 0
+  while IFS= read -r -d '' rec; do
+    case "$rec" in 160000\ *) ;; *) continue ;; esac
+    s=${rec#*$'\t'}
+    { [ -e "$1/$s/.git" ] || [ -L "$1/$s/.git" ]; } && return 0
+  done < <(git -C "$1" ls-files --stage -z 2>/dev/null)
   for r in refs/worktree refs/bisect; do
     [ -n "$(find "$g/$r" -type f -print -quit 2>/dev/null)" ] && return 0
   done
