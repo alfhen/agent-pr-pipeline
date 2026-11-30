@@ -190,6 +190,13 @@ wt_refs() {
   [ -z "$(find "$g/refs/worktree" "$g/refs/bisect" "$g/refs/rewritten" -type f -print -quit 2>/dev/null)" ] || return 0
   return 1
 }
+# hidden_changes: 0 when a file is marked assume-unchanged or skip-worktree, because git status hides its edits. A failed read counts as
+# having one, so the worktree stays.
+hidden_changes() {
+  local out
+  out=$(git -C "$1" ls-files -v 2>/dev/null) || return 0
+  printf '%s\n' "$out" | grep -q '^[a-zS] '
+}
 # converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
 converted_files() {
   local found ac rc lst recs
@@ -293,7 +300,7 @@ sweep_worktree() {
   has_ignored "$p" && { keep "ignored files"; return 0; }
   wt_refs "$p" && { keep "submodules or worktree refs"; return 0; }
   # git status hides edits to assume-unchanged and skip-worktree files, so such a worktree would look clean.
-  git -C "$p" ls-files -v 2>/dev/null | grep -q '^[a-zS] ' && { keep "hidden changes"; return 0; }
+  hidden_changes "$p" && { keep "hidden changes"; return 0; }
   if [ -n "$st" ]; then
     dirty_submodule "$p" && { keep "submodule changes"; return 0; }
     own_git_state "$p" && { keep "submodules or worktree refs"; return 0; }
@@ -318,6 +325,7 @@ sweep_worktree() {
       # ignored file or an unchanged tree.
       has_ignored "$p" && { keep "ignored files"; return 0; }
       wt_refs "$p" && { keep "submodules or worktree refs"; return 0; }
+      hidden_changes "$p" && { keep "hidden changes"; return 0; }
       [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" = "$sha" ] || { keep "head moved"; return 0; }
       out=$(git -C "$MAIN" worktree remove "$p" 2>&1) || { keep "git worktree remove refused: $(echo "$out" | head -n 1)"; return 0; }
     fi

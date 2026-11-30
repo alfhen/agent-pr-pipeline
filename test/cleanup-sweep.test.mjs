@@ -157,7 +157,8 @@ case "$FAKE_GIT_MODE" in
   applynoop) if has " apply " && ! has "--check"; then exit 0; fi ;;
   lsfail) if has " ls-files " && has "--ignored"; then echo "fake git: ls-files failed" >&2; exit 1; fi ;;
   attrfail) if has " check-attr "; then echo "fake git: check-attr failed" >&2; exit 1; fi ;;
-  reflogfail) if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
+  lsvfail) if has " ls-files -v"; then echo "fake git: ls-files -v failed" >&2; exit 1; fi ;;
+  reflogfail)if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
   onrevlist) if has " rev-list "; then fire && hook; fi ;;
   onpatch) if has " diff " && has "--cached" && has "--binary"; then fire && hook; fi ;;
 esac
@@ -542,6 +543,13 @@ test('a failed check-attr read prints KEPT converted files and keeps the worktre
   const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'n.txt'), 'x\n'); ageAll(w.path, 8 * DAY)
   const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'attrfail' } })
   keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('a failed ls-files -v read prints KEPT hidden changes and the skip-worktree edit stays on disk', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(w.path, 'update-index', '--skip-worktree', 'work'); writeFileSync(join(w.path, 'work'), 'hidden edit\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'lsvfail' } })
+  keptAndThere(t, r, w, 'hidden changes'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'work'), 'utf8'), 'hidden edit\n')
 })
 test('an untracked file with the legacy crlf=input attribute prints KEPT converted files', () => {
   const t = build()
