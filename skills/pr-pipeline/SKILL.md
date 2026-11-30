@@ -141,6 +141,7 @@ The harness gives every agent the last message of the user as a request at the t
   "architecture": "docs/architecture.md",
   "goals": "docs/goals.md",
   "pluginRoot": "${CLAUDE_PLUGIN_ROOT}",
+  "checkout": "/absolute/output/of/pwd",
   "context": "Project facts and hard rules every agent needs, in a few lines.",
   "checks": ["pnpm install --frozen-lockfile", "pnpm lint", "pnpm typecheck", "pnpm test"],
   "e2ePattern": "\\.e2e\\.test\\.ts$",

@@ -7876,10 +7876,12 @@ const wsRun = async (args, sweep = 'ok') => {
   try { await simulate(args) } finally { sweepMode = 'ok' }
   return { sweeps: cleanupCalls.filter(isSweep), result: lastResult, timeline: [...timeline], logs: [...logs] }
 }
-const wsBefore = (tl, label) => {
+// The answer run stops at the head check, before any build label, so only the order against builds that exist can be checked there.
+const wsBefore = (tl, label, mayStopEarly = false) => {
   const at = tl.indexOf(label)
   const first = tl.findIndex(l => BUILD_LABEL.test(l))
   assert.ok(at >= 0, 'sweep label in timeline')
+  assert.ok(first >= 0 || mayStopEarly, 'the run builds')
   assert.ok(first < 0 || at < first, `sweep at ${at}, first build at ${first}`)
 }
 const wsPositive = await wsRun({ ...wsArgs, prs: only('C1', 'E1') })
@@ -7965,7 +7967,7 @@ await check('the sweep call exactly once in a resume, an answer run, a land fix,
   for (const [kind, args] of Object.entries(kinds)) {
     const x = await wsRun({ ...args, checkout: '/abs/co' })
     assert.equal(x.sweeps.length, 1, kind)
-    wsBefore(x.timeline, x.sweeps[0].label)
+    wsBefore(x.timeline, x.sweeps[0].label, kind === 'answer')
     assert.deepEqual(x.result.sweep, SWEEP_LINES, kind)
   }
 })

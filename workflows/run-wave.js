@@ -2412,6 +2412,8 @@ let sweepLines = null
 async function sweepStart() {
   const skip = why => log(`sweep skipped: ${why}`)
   if (A.sweep === false) return skip('sweep is false')
+  // A mistyped value must not turn a wanted dry run into a real sweep.
+  if (A.sweep !== undefined && A.sweep !== true && A.sweep !== 'dry-run') return skip(`sweep value ${JSON.stringify(A.sweep)} is not false or "dry-run"`)
   if (!CLEANUP) return skip('cleanup is false')
   if (!PLUGIN_ROOT) return skip('pluginRoot missing')
   if (!A.checkout) return skip('no checkout argument')
