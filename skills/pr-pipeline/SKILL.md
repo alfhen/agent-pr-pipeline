@@ -382,7 +382,7 @@ Canary run. In the plugin's own repo, after a release and before any product rep
 | `quick brief edited by a person` | The text of the brief comment no longer matches the sum in its marker. Restore the text or delete the comment, then rerun. |
 | `quick fix: touches overlap with <id>` | Two quick fixes in this wave touch the same file. Run the later one in a later wave. |
 | `quick fix: plan` or `quick fix: decline` | The triager says the issue needs a plan or no change. The result has its reason. Plan it, or close the issue. A quick fix of size L or high risk also ends as `plan`. |
-| `cleanup` lines that start with `KEPT` | The script kept a folder or worktree it could not prove was the pipeline's, or one with unpushed work. A failed `git worktree remove` can delete some files before it stops, so look at what is left before you delete the folder by hand. A `sweep` line names its cause, for example `open PR`, `cannot read` or `ignored files`. `ARCHIVED <patch>` names the patch the sweep wrote before it tried to remove a dirty worktree. Keep that patch. |
+| `cleanup` lines that start with `KEPT` | The script kept a folder or worktree it could not prove was the pipeline's, or one with unpushed work. A failed `git worktree remove` can delete some files before it stops, so look at what is left before you delete the folder by hand. A `sweep` line names its cause, for example `open PR`, `cannot read`, `ignored files`, `nested repo` or `submodules or worktree refs`. `ARCHIVED <patch>` names the patch the sweep wrote before it tried to remove a dirty worktree. Keep that patch. |
 | An agent's shell refuses compound git commands | Put the commands in a script file and run the file. |
 
 ## Step 4: file the feedback
