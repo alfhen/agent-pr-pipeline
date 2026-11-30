@@ -148,7 +148,12 @@ nested_repo() {
   done < <(find "$p" -mindepth 2 -name .git -prune -print 2>/dev/null)
   return 1
 }
-has_ignored() { [ -n "$(git -C "$1" ls-files --others --ignored --exclude-standard 2>/dev/null | head -n 1)" ]; }
+# has_ignored: 0 when the worktree has an ignored file. A failed read counts as having one, so the worktree stays.
+has_ignored() {
+  local out
+  out=$(git -C "$1" ls-files --others --ignored --exclude-standard -z 2>/dev/null) || return 0
+  [ -n "$out" ]
+}
 # dirty_submodule: 0 when a tracked submodule has any change. It asks git about each gitlink path as a literal, so a path with spaces or
 # quotes needs no parsing of the status text.
 dirty_submodule() {
@@ -186,11 +191,13 @@ wt_refs() {
 }
 # converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
 converted_files() {
-  local found ac
-  # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back. Git reads any
-  # non-zero number as true, so the typed lookup decides; a value it cannot read counts as set.
-  ac=$(git -C "$1" config --get core.autocrlf 2>/dev/null)
-  if [ -n "$ac" ]; then
+  local found ac rc
+  # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back. The exit status
+  # of the raw lookup tells unset (1) from present, because a bare key prints nothing and exits 0. Git reads a present key that is not
+  # input through the typed lookup, which must print false; any other result counts as set.
+  ac=$(git -C "$1" config --get core.autocrlf 2>/dev/null); rc=$?
+  if [ "$rc" -ne 1 ]; then
+    [ "$rc" -eq 0 ] || return 0
     [ "$(printf '%s' "$ac" | tr 'A-Z' 'a-z')" = input ] && return 0
     ac=$(git -C "$1" config --type=bool --get core.autocrlf 2>/dev/null) || return 0
     [ "$ac" = false ] || return 0
@@ -206,10 +213,12 @@ converted_files() {
 # staged_changes: 0 when a file differs in the index from HEAD and from the working tree. The patch cannot hold such a file.
 staged_changes() {
   local a b u
-  a=$(git -C "$1" diff --cached --name-only --no-renames -z HEAD 2>/dev/null | tr '\0' '\n' | sort)
-  b=$(git -C "$1" diff --name-only --no-renames -z 2>/dev/null | tr '\0' '\n' | sort)
+  # Without -z, git quotes a path with a newline or other special bytes the same way in every list, so one line is one path.
+  a=$(git -C "$1" diff --cached --name-only --no-renames HEAD 2>/dev/null) || return 0
+  b=$(git -C "$1" diff --name-only --no-renames 2>/dev/null) || return 0
   # A staged deletion can have an untracked replacement, which the unstaged diff does not list.
-  u=$(git -C "$1" ls-files --others --exclude-standard -z 2>/dev/null | tr '\0' '\n' | sort)
+  u=$(git -C "$1" ls-files --others --exclude-standard 2>/dev/null) || return 0
+  a=$(printf '%s\n' "$a" | sort -u)
   b=$(printf '%s\n%s\n' "$b" "$u" | sort -u)
   [ -n "$(comm -12 <(printf '%s\n' "$a") <(printf '%s\n' "$b") | grep .)" ]
 }
@@ -298,6 +307,7 @@ sweep_worktree() {
       # The GitHub reads above take time. A file or a commit made meanwhile would be lost by the removal, which git does not stop for an
       # ignored file or an unchanged tree.
       has_ignored "$p" && { keep "ignored files"; return 0; }
+      wt_refs "$p" && { keep "submodules or worktree refs"; return 0; }
       [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" = "$sha" ] || { keep "head moved"; return 0; }
       out=$(git -C "$MAIN" worktree remove "$p" 2>&1) || { keep "git worktree remove refused: $(echo "$out" | head -n 1)"; return 0; }
     fi

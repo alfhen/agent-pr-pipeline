@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, copyFileSync, chmodSync, realpathSync, readdirSync, statSync, rmSync, renameSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, copyFileSync, chmodSync, realpathSync, readdirSync, statSync, rmSync, renameSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -148,12 +148,14 @@ hook() {
     ignore) echo secret > "$FAKE_GIT_FILE" ;;
     repo) "$REAL_GIT" init -q "$FAKE_GIT_FILE" ;;
     commit) "$REAL_GIT" -C "$FAKE_GIT_FILE" commit -q --allow-empty -m moved ;;
+    wtref) "$REAL_GIT" -C "$FAKE_GIT_FILE" update-ref refs/rewritten/late HEAD ;;
   esac
 }
 case "$FAKE_GIT_MODE" in
   applyfail) if has " apply " && has "--check"; then echo "fake git: apply failed" >&2; exit 1; fi ;;
   onapply) if has " apply " && has "--check"; then fire && hook; fi ;;
   applynoop) if has " apply " && ! has "--check"; then exit 0; fi ;;
+  lsfail) if has " ls-files " && has "--ignored"; then echo "fake git: ls-files failed" >&2; exit 1; fi ;;
   reflogfail) if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
   onrevlist) if has " rev-list "; then fire && hook; fi ;;
   onpatch) if has " diff " && has "--cached" && has "--binary"; then fire && hook; fi ;;
@@ -456,6 +458,15 @@ test('core.autocrlf=2 (true to git) with an untracked CRLF file prints KEPT conv
   const r = sweep(t)
   keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
 })
+test('a bare core.autocrlf line (true to git) with an untracked CRLF file prints KEPT converted files', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); appendFileSync(join(t.repo, '.git/config'), '[core]\n\tautocrlf\n')
+  assert.equal(git(t.repo, ['config', '--type=bool', '--get', 'core.autocrlf']).out, 'true')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'crlf.txt'), 'utf8'), 'one\r\ntwo\r\n')
+})
 test('core.autocrlf=false still archives an untracked file', () => {
   const t = build()
   const w = t.doneWt('wf_x-1'); must(t.repo, 'config', 'core.autocrlf', 'false')
@@ -472,6 +483,17 @@ test('a worktree with a refs/rewritten ref to a commit nothing else holds prints
   keptAndThere(t, r, w, 'submodules or worktree refs')
   assert.equal(git(w.path, ['rev-parse', '--verify', 'refs/rewritten/keep']).status, 0)
   assert.equal(git(t.repo, ['cat-file', '-e', c]).status, 0)
+})
+test('a failed ls-files read keeps a clean worktree (ignored files)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'lsfail' } })
+  assertKept(r, w.path, 'ignored files'); assert.ok(existsSync(w.path)); assert.ok(!hasLine(r, /^REMOVED/), r.out)
+})
+test('a per-worktree ref made after the GitHub reads keeps a clean worktree', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'wtref', FAKE_GIT_FILE: w.path } })
+  assertKept(r, w.path, 'submodules or worktree refs'); assert.ok(existsSync(w.path))
+  assert.equal(git(w.path, ['rev-parse', '--verify', 'refs/rewritten/late']).status, 0)
 })
 test('an ignored file made after the GitHub reads keeps a clean worktree', () => {
   const t = build()
@@ -696,6 +718,14 @@ test('a second archive of the same name gets the -2 suffix and the first patch i
   assert.equal(second, first.replace(/\.patch$/, '-2.patch'))
   assert.ok(readFileSync(first).equals(before))
   assert.equal(archived(t).length, 2)
+})
+test('a staged deletion with an untracked replacement and a newline in the name prints KEPT staged changes', () => {
+  const t = build(); const n = 'we\nird'
+  writeFileSync(join(t.repo, n), 'x\n'); must(t.repo, 'add', '-A'); must(t.repo, 'commit', '-qm', 'odd'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1')
+  must(w.path, 'rm', '-q', '--', n); writeFileSync(join(w.path, n), 'again\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  assert.equal(readFileSync(join(w.path, n), 'utf8'), 'again\n'); assert.equal(archived(t).length, 0); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/), r.out)
 })
 test('an aged dirty worktree with a staged then edited file prints KEPT staged changes and gets no patch', () => {
   const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
