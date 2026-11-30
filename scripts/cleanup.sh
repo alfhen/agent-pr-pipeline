@@ -68,11 +68,11 @@ not_on_github() {
 read_fail() {
   if [ "$1" = commit ] && not_on_github; then A_WHY="not on GitHub"; else A_WHY="cannot read: $(printf '%s' "$GH_ERR" | head -n 1 | cut -c1-120)"; fi
 }
-# url_owner prints the owner of a GitHub remote URL, in the https and ssh forms, with or without .git.
+# url_owner prints the owner of a github.com remote URL (another host is not this repo), in the https and ssh forms, with or without .git.
 url_owner() {
   local u=${1%/} re
   u=${u%.git}
-  re='^(https?://([^/@]+@)?[^/]+/|ssh://([^/@]+@)?[^/]+/|[^/@:]+@[^:/]+:)([^/]+)/[^/]+$'
+  re='^(https?://([^/@]+@)?github\.com/|ssh://([^/@]+@)?github\.com/|[^/@:]+@github\.com:)([^/]+)/[^/]+$'
   [[ $u =~ $re ]] || return 1
   echo "${BASH_REMATCH[4]}"
 }
@@ -227,6 +227,8 @@ sweep_worktree() {
   [ -n "$sha" ] || { keep "no head commit"; return 0; }
   nested_repo "$p" && { keep "nested repo"; return 0; }
   has_ignored "$p" && { keep "ignored files"; return 0; }
+  # git status hides edits to assume-unchanged and skip-worktree files, so such a worktree would look clean.
+  git -C "$p" ls-files -v 2>/dev/null | grep -q '^[a-zS] ' && { keep "hidden changes"; return 0; }
   if [ -n "$st" ]; then
     dirty_submodule "$p" "$st" && { keep "submodule changes"; return 0; }
     converted_files "$p" && { keep "converted files"; return 0; }
@@ -240,6 +242,10 @@ sweep_worktree() {
   [ -z "$br" ] || upstream_of "$br"
   assess "$sha" "$UP_NAME" "$UP_OWNER"
   [ "$A_STATE" = done ] || { keep "$A_WHY"; return 0; }
+  # Removing a worktree drops its own HEAD reflog, which can be the only holder of a commit made on a detached HEAD.
+  out=$(git -C "$p" reflog show --format=%H HEAD 2>/dev/null)
+  out=$(git -C "$MAIN" rev-list $out --not "$sha" --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
+  [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
   if [ -z "$st" ]; then
     if [ "$DRY" != 1 ]; then
       out=$(git -C "$MAIN" worktree remove "$p" 2>&1) || { keep "git worktree remove refused: $(echo "$out" | head -n 1)"; return 0; }
