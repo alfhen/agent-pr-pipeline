@@ -160,6 +160,17 @@ dirty_submodule() {
   done < <(git -C "$1" ls-files --stage -z 2>/dev/null)
   return 1
 }
+# own_git_state: 0 when the git folder of a worktree holds what a patch cannot: submodule git folders (they can hold commits that no remote has)
+# or per-worktree refs. Forced removal would delete them.
+own_git_state() {
+  local g r
+  g=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+  [ -d "$g/modules" ] && return 0
+  for r in refs/worktree refs/bisect; do
+    [ -n "$(find "$g/$r" -type f -print -quit 2>/dev/null)" ] && return 0
+  done
+  return 1
+}
 # converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
 converted_files() {
   local found
@@ -245,6 +256,7 @@ sweep_worktree() {
   git -C "$p" ls-files -v 2>/dev/null | grep -q '^[a-zS] ' && { keep "hidden changes"; return 0; }
   if [ -n "$st" ]; then
     dirty_submodule "$p" && { keep "submodule changes"; return 0; }
+    own_git_state "$p" && { keep "submodules or worktree refs"; return 0; }
     converted_files "$p" && { keep "converted files"; return 0; }
     staged_changes "$p" && { keep "staged changes"; return 0; }
     if recent "$p" 10080; then
