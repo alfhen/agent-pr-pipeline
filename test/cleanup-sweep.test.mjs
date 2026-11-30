@@ -385,6 +385,14 @@ test('a branch with a done tip whose old reflog holds an unpushed commit prints 
   const r = sweep(t)
   assertKept(r, 'branch amended', 'unpushed reflog commits'); assert.ok(branches(t).includes('amended')); assertSibling(t, r, s)
 })
+test('a done branch whose remote branch was deleted and pruned is removed', () => {
+  const t = build(); const s = sibling(t)
+  branch(t, 'pruned-b', { compare: 'diverged', pulls: MERGED })
+  must(t.repo, 'push', '-q', 'origin', '--delete', 'pruned-b'); must(t.repo, 'fetch', '-q', '--prune', 'origin')
+  assert.equal(git(t.repo, ['show-ref', '--quiet', 'refs/remotes/origin/pruned-b']).status, 1)
+  const r = sweep(t)
+  assertRemoved(r, 'branch pruned-b'); assert.ok(!branches(t).includes('pruned-b')); assertSibling(t, r, s)
+})
 test('a relative folder prints KEPT . not an absolute path and removes nothing', () => {
   const t = build(); const w = t.doneWt('wf_x-1')
   const r = run(t, ['sweep', 'o/r', '.'], { cwd: t.repo })

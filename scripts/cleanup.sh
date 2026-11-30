@@ -283,7 +283,7 @@ sweep_branch() {
   assess "$tip" "$UP_NAME" "$UP_OWNER"
   [ "$A_STATE" = done ] || { keep "$A_WHY"; return 0; }
   shas=$(git -C "$MAIN" reflog show --format=%H "refs/heads/$b" 2>/dev/null)
-  out=$(git -C "$MAIN" rev-list $tip $shas --not --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
+  out=$(git -C "$MAIN" rev-list $shas --not $tip --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
   if [ "$DRY" != 1 ]; then
     out=$(git -C "$MAIN" branch -D "$b" 2>&1) || { keep "git branch refused: $(echo "$out" | head -n 1)"; return 0; }
