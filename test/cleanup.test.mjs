@@ -51,7 +51,7 @@ const build = () => {
 }
 const run = (t, args, env = {}) => {
   const r = spawnSync('bash', [join(root, 'scripts/cleanup.sh'), ...args], {
-    cwd: t.dir, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${t.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: t.fx, HOME: t.home, ...env },
+    cwd: t.dir, encoding: 'utf8', env: { ...GIT_ENV, PATH: `${t.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: t.fx, HOME: t.home, AGENT_PR_PIPELINE_HOME: join(t.dir, 'pipeline-home'), ...env },
   })
   return { status: r.status, out: r.stdout + r.stderr, lines: (r.stdout + r.stderr).split('\n').filter(Boolean) }
 }

@@ -11,7 +11,7 @@ const base = realpathSync(mkdtempSync(join(tmpdir(), 'cleanup-io-')))
 const home = join(base, 'home'); mkdirSync(home)
 let n = 0
 const run = (args, env = {}, cwd = undefined) => {
-  const r = spawnSync('bash', [script, ...args], { encoding: 'utf8', cwd, env: { ...process.env, HOME: home, ...env } })
+  const r = spawnSync('bash', [script, ...args], { encoding: 'utf8', cwd, env: { ...process.env, HOME: home, AGENT_PR_PIPELINE_HOME: join(base, 'pipeline-home'), ...env } })
   return { status: r.status, out: r.stdout + r.stderr }
 }
 const folder = (marked = true) => {

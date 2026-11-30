@@ -937,3 +937,130 @@ for (const [label, text] of [['a network error', 'error connecting to api.github
     assert.doesNotMatch(log, /--method [^G]|-X [^G]|--field|--raw-field|--input| -f | -F /)
   })
 }
+
+// ---- temp folders listed by init ----
+// A marked, listed temp folder that holds a git checkout and an io-large file, aged 8 days. Every case builds one old sibling beside it.
+const listFile = t => join(t.home, 'tmp-folders.txt')
+const listLines = t => (existsSync(listFile(t)) ? readFileSync(listFile(t), 'utf8').split('\n').filter(Boolean) : [])
+const tmpFolder = (t, name, { age = 8 * DAY, io = 'io-large.x' } = {}) => {
+  const d = join(t.dir, 'tf', name); mkdirSync(d, { recursive: true })
+  assert.match(run(t, ['init', d]).out, /^MARKED /)
+  must(d, 'init', '-q', 'clone')
+  if (io) writeFileSync(join(d, io), 'x')
+  if (age) ageAll(d, age)
+  return d
+}
+const assertListed = (t, d) => assert.ok(listLines(t).includes(d), `${d} not in ${listLines(t)}`)
+const assertNotListed = (t, d) => assert.ok(!listLines(t).includes(d), `${d} still in the list`)
+const oldSibling = t => tmpFolder(t, 'old-sibling')
+const assertSiblingGone = (t, r, s) => { assertRemoved(r, s); assert.ok(!existsSync(s)); assertNotListed(t, s) }
+
+test('sweep deletes a listed temp folder that is 8 days old', () => {
+  const t = build(); const d = tmpFolder(t, 'a')
+  assertListed(t, d)
+  const r = sweep(t)
+  assert.equal(r.status, 0)
+  assertRemoved(r, d)
+  assert.ok(!existsSync(d)); assertNotListed(t, d)
+})
+
+test('sweep keeps a listed folder with a file changed 2 days ago deep in the tree, and one with an open-<id> folder', () => {
+  const t = build(); const s = oldSibling(t)
+  const fresh = tmpFolder(t, 'fresh'); mkdirSync(join(fresh, 'clone/deep/er'), { recursive: true })
+  const f = join(fresh, 'clone/deep/er/f.txt'); writeFileSync(f, 'd'); ageAll(fresh, 8 * DAY); ageOne(f, 2 * DAY)
+  const open = tmpFolder(t, 'open'); mkdirSync(join(open, 'open-P1')); writeFileSync(join(open, 'open-P1/result.json'), 'r'); ageAll(open, 8 * DAY)
+  const r = sweep(t)
+  assertSiblingGone(t, r, s)
+  assertKept(r, fresh, 'changed in the last 7 days'); assert.ok(existsSync(f)); assertListed(t, fresh)
+  assertKept(r, open, 'open-P1 folder'); assert.ok(existsSync(join(open, 'open-P1'))); assertListed(t, open)
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED (${esc(fresh)}|${esc(open)})`)))
+})
+
+test('sweep keeps a listed folder without a marker on the list, and drops a folder that is gone', () => {
+  const t = build(); const s = oldSibling(t)
+  const nm = tmpFolder(t, 'nomark'); rmSync(join(nm, '.pipeline-tmp')); ageAll(nm, 8 * DAY)
+  const gone = join(t.dir, 'tf', 'gone'); appendFileSync(listFile(t), `${gone}\n`)
+  const r = sweep(t)
+  assertSiblingGone(t, r, s)
+  assertKept(r, nm, 'no marker'); assert.ok(existsSync(join(nm, 'clone/.git'))); assertListed(t, nm)
+  assertNotListed(t, gone)
+  assert.ok(!r.out.includes(gone))
+})
+
+test('init refuses a name with a newline, lists a folder once and still marks when the list cannot be written', () => {
+  const t = build()
+  const nl = `${join(t.dir, 'tf', 'a')}\nb`
+  const r1 = run(t, ['init', nl])
+  assert.match(r1.out, /^KEPT /m); assert.doesNotMatch(r1.out, /^MARKED/m)
+  assert.equal(listLines(t).length, 0)
+  const d = join(t.dir, 'tf', 'd')
+  run(t, ['init', d]); run(t, ['init', d])
+  assert.deepEqual(listLines(t), [d])
+  // A folder at the list path makes the list unwritable, also for root.
+  const home2 = join(t.dir, 'home2'); mkdirSync(join(home2, 'tmp-folders.txt'), { recursive: true })
+  const u = join(t.dir, 'tf', 'u')
+  const r2 = run(t, ['init', u], { env: { AGENT_PR_PIPELINE_HOME: home2 } })
+  assert.match(r2.out, new RegExp(`^MARKED ${esc(u)}$`, 'm'))
+  assert.match(r2.out, /^KEPT .* not listed: cannot write/m)
+  assert.ok(existsSync(join(u, '.pipeline-tmp')))
+})
+
+test('sweep keeps a listed old folder that holds files the pipeline did not make, until they are gone', () => {
+  const t = build(); const s = oldSibling(t)
+  const n1 = tmpFolder(t, 'n1'); mkdirSync(join(n1, 'notes')); writeFileSync(join(n1, 'notes/n.txt'), 'n'); ageAll(n1, 8 * DAY)
+  const n2 = tmpFolder(t, 'n2', { io: 'io-large.notes-old' })
+  const n3 = tmpFolder(t, 'n3'); writeFileSync(join(n3, 'keep.txt'), 'k'); ageAll(n3, 8 * DAY)
+  const r = sweep(t)
+  assertSiblingGone(t, r, s)
+  for (const d of [n1, n2, n3]) {
+    assertKept(r, d, 'holds files the pipeline did not make')
+    assert.ok(existsSync(join(d, 'clone/.git')) && existsSync(join(d, '.pipeline-tmp'))); assertListed(t, d)
+  }
+  assert.ok(existsSync(join(n1, 'notes/n.txt')) && existsSync(join(n1, 'io-large.x')) && existsSync(join(n2, 'io-large.notes-old')) && existsSync(join(n3, 'keep.txt')))
+  rmSync(join(n3, 'keep.txt'))
+  const r2 = sweep(t)
+  assertRemoved(r2, n3); assert.ok(!existsSync(n3)); assertNotListed(t, n3)
+  assertKept(r2, n1, 'holds files the pipeline did not make')
+})
+
+test('a failed rmdir keeps the folder, puts the marker back with its old mtime and keeps the list line', () => {
+  const t = build(); const d = tmpFolder(t, 'a')
+  const fr = join(t.dir, 'fakermdir'); mkdirSync(fr); writeFileSync(join(fr, 'rmdir'), '#!/bin/sh\nexit 1\n'); chmodSync(join(fr, 'rmdir'), 0o755)
+  const m0 = statSync(join(d, '.pipeline-tmp')).mtimeMs
+  const r = sweep(t, { env: { PATHPRE: fr } })
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(d)}`)), r.out)
+  assert.ok(existsSync(d)); assert.equal(statSync(join(d, '.pipeline-tmp')).mtimeMs, m0); assertListed(t, d)
+  const r2 = sweep(t)
+  assertRemoved(r2, d); assert.ok(!existsSync(d)); assertNotListed(t, d)
+})
+
+test('sweep refuses a listed folder that is the top of a git repo, $HOME, TMPDIR or holds the current checkout', () => {
+  const t = build(); const s = oldSibling(t)
+  const g = tmpFolder(t, 'gittop'); must(g, 'init', '-q'); ageAll(g, 8 * DAY)
+  const raw = d => { mkdirSync(d, { recursive: true }); writeFileSync(join(d, '.pipeline-tmp'), ''); must(d, 'init', '-q', 'clone'); writeFileSync(join(d, 'io-large.x'), 'x'); appendFileSync(listFile(t), `${d}\n`); ageAll(d, 8 * DAY) }
+  raw(t.hh); const tt = join(t.dir, 'tt'); raw(tt)
+  const co = tmpFolder(t, 'co'); const inner = join(co, 'clone2'); must(t.repo, 'worktree', 'add', '-q', '--detach', inner); ageAll(co, 8 * DAY)
+  const r = sweep(t, { folder: inner, env: { TMPDIR: tt } })
+  assertSiblingGone(t, r, s)
+  assertKept(r, g, 'refused: top of a git repo'); assert.ok(existsSync(join(g, '.git')))
+  assertKept(r, t.hh, 'refused:'); assert.ok(existsSync(join(t.hh, 'clone/.git')))
+  assertKept(r, tt, 'refused:'); assert.ok(existsSync(join(tt, 'clone/.git')))
+  assertKept(r, co, 'holds the current folder'); assert.ok(existsSync(join(co, 'clone/.git')) && existsSync(inner))
+  for (const d of [g, t.hh, tt, co]) assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(d)}$`)))
+})
+
+test('sweep --dry-run prints the lines of the real run and changes no folder and no list', () => {
+  const t = build(); const s = oldSibling(t)
+  const fresh = tmpFolder(t, 'fresh'); writeFileSync(join(fresh, 'clone/f.txt'), 'f'); ageAll(fresh, 8 * DAY); ageOne(join(fresh, 'clone/f.txt'), 2 * DAY)
+  const open = tmpFolder(t, 'open'); mkdirSync(join(open, 'open-P1')); ageAll(open, 8 * DAY)
+  const gone = join(t.dir, 'tf', 'gone'); appendFileSync(listFile(t), `${gone}\n`)
+  const unlisted = join(t.dir, 'tf', 'unlisted'); mkdirSync(unlisted); writeFileSync(join(unlisted, '.pipeline-tmp'), ''); must(unlisted, 'init', '-q', 'clone'); ageAll(unlisted, 8 * DAY)
+  const snap = () => `${readFileSync(listFile(t), 'utf8')}--${spawnSync('find', [join(t.dir, 'tf')], { encoding: 'utf8' }).stdout.split('\n').sort().join('\n')}`
+  const before = snap()
+  const dry = sweep(t, { args: ['--dry-run'] })
+  assert.equal(snap(), before)
+  assertRemoved(dry, s); assert.ok(!hasLine(dry, new RegExp(`^REMOVED (${esc(fresh)}|${esc(open)})`))); assert.ok(!dry.out.includes(unlisted))
+  const real = sweep(t)
+  assert.equal(real.out, dry.out)
+  assert.ok(!existsSync(s)); assertNotListed(t, gone); assert.ok(existsSync(join(unlisted, 'clone')) && existsSync(fresh) && existsSync(join(open, 'open-P1')))
+})
