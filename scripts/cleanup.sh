@@ -115,7 +115,7 @@ assess_run() {
     ghr "repos/$R/pulls?state=open&head=$owner:$enc" --paginate --jq '.[].number' || { read_fail other; return 0; }
     if [ -n "$GH_OUT" ]; then A_WHY="open PR"; return 0; fi
   fi
-  ghr "search/issues?q=repo:$R+is:pr+is:open+$sha" --jq '[.incomplete_results, (.items | length)] | @tsv' || { read_fail other; return 0; }
+  ghr "search/issues?q=repo:$R+is:pr+is:open+$sha" --jq '[.incomplete_results, (if (.items | type) == "array" then (.items | length) else "bad" end)] | @tsv' || { read_fail other; return 0; }
   IFS=$'\t' read -r inc cnt <<<"$GH_OUT"
   if [ "$cnt" != 0 ] && [[ $cnt =~ ^[0-9]+$ ]]; then A_WHY="open PR"; return 0; fi
   if [ "$cnt" != 0 ] || [ "$inc" != false ]; then GH_ERR="the search is incomplete or unreadable"; read_fail other; return 0; fi
@@ -148,18 +148,23 @@ nested_repo() {
   return 1
 }
 has_ignored() { [ -n "$(git -C "$1" ls-files --others --ignored --exclude-standard 2>/dev/null | head -n 1)" ]; }
+# dirty_submodule: 0 when a tracked submodule has any change. It asks git about each gitlink path as a literal, so a path with spaces or
+# quotes needs no parsing of the status text.
 dirty_submodule() {
-  local l f
-  while IFS= read -r l; do
-    [ -n "$l" ] || continue
-    f=${l:3}
-    [ "$(git -C "$1" ls-files --stage -- "$f" 2>/dev/null | awk '{ print $1; exit }')" = 160000 ] && return 0
-  done <<<"$2"
+  local rec g out
+  while IFS= read -r -d '' rec; do
+    case "$rec" in 160000\ *) ;; *) continue ;; esac
+    g=${rec#*$'\t'}
+    out=$(GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain -z --ignore-submodules=none -- ":(literal)$g" 2>/dev/null) || return 0
+    [ -z "$out" ] || return 0
+  done < <(git -C "$1" ls-files --stage -z 2>/dev/null)
   return 1
 }
 # converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
 converted_files() {
   local found
+  # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back.
+  case "$(git -C "$1" config --get core.autocrlf 2>/dev/null | tr 'A-Z' 'a-z')" in true|yes|on|1|input) return 0 ;; esac
   found=$({ git -C "$1" diff --name-only --no-renames -z HEAD; git -C "$1" ls-files -z --others --exclude-standard; } 2>/dev/null |
     git -C "$1" check-attr --stdin -z filter working-tree-encoding text eol ident 2>/dev/null |
     while IFS= read -r -d '' _f && IFS= read -r -d '' a && IFS= read -r -d '' v; do
@@ -170,9 +175,12 @@ converted_files() {
 }
 # staged_changes: 0 when a file differs in the index from HEAD and from the working tree. The patch cannot hold such a file.
 staged_changes() {
-  local a b
+  local a b u
   a=$(git -C "$1" diff --cached --name-only --no-renames -z HEAD 2>/dev/null | tr '\0' '\n' | sort)
   b=$(git -C "$1" diff --name-only --no-renames -z 2>/dev/null | tr '\0' '\n' | sort)
+  # A staged deletion can have an untracked replacement, which the unstaged diff does not list.
+  u=$(git -C "$1" ls-files --others --exclude-standard -z 2>/dev/null | tr '\0' '\n' | sort)
+  b=$(printf '%s\n%s\n' "$b" "$u" | sort -u)
   [ -n "$(comm -12 <(printf '%s\n' "$a") <(printf '%s\n' "$b") | grep .)" ]
 }
 snapshot() { # $1 worktree, $2 index file. Prints the tree id of the working tree, without touching the real index.
@@ -189,11 +197,11 @@ arch_next() { local n=1; while [ -e "$(arch_file "$1" "$n")" ] || [ -L "$(arch_f
 
 # sweep_archive writes and reads back a patch of the working-tree changes of a worktree. It sets AR_PATH, or AR_WHY and returns 1.
 sweep_archive() {
-  local p=$1 st=$2 t tree1 tree3 st2 f n dir
+  local p=$1 st=$2 t tree1 tree2 tree3 st2 f n dir
   AR_PATH=; AR_WHY=
   t=$(mktemp -d) || { AR_WHY="cannot archive: no temp folder"; return 1; }
   tree1=$(snapshot "$p" "$t/i1") || { AR_WHY="cannot archive: cannot snapshot"; rm -rf "$t"; return 1; }
-  GIT_INDEX_FILE=$t/i1 git -C "$p" diff --cached --binary HEAD >"$t/patch" 2>/dev/null || { AR_WHY="cannot archive: cannot make the patch"; rm -rf "$t"; return 1; }
+  GIT_INDEX_FILE=$t/i1 git -C "$p" diff --cached --binary --no-ext-diff --no-textconv HEAD >"$t/patch" 2>/dev/null || { AR_WHY="cannot archive: cannot make the patch"; rm -rf "$t"; return 1; }
   dir=$(arch_dir)
   (umask 077; mkdir -p "$dir") 2>/dev/null && [ -d "$dir" ] || { AR_WHY="cannot archive: cannot make $dir"; rm -rf "$t"; return 1; }
   n=1
@@ -206,10 +214,16 @@ sweep_archive() {
   if ! cat "$t/patch" >"$f" 2>/dev/null || ! cmp -s "$t/patch" "$f" || [ ! -s "$f" ]; then
     rm -f "$f"; rm -rf "$t"; AR_WHY="cannot archive: cannot write or read back $f"; return 1
   fi
-  if ! { GIT_INDEX_FILE=$t/i2 git -C "$p" read-tree HEAD && GIT_INDEX_FILE=$t/i2 git -C "$p" apply --check --cached "$f"; } >/dev/null 2>&1; then
+  if ! { GIT_INDEX_FILE=$t/i2 git -C "$p" read-tree HEAD && GIT_INDEX_FILE=$t/i2 git -C "$p" apply --check --cached "$f" && GIT_INDEX_FILE=$t/i2 git -C "$p" apply --cached "$f"; } >/dev/null 2>&1; then
     rm -f "$f"; rm -rf "$t"; AR_WHY="cannot archive: the patch does not apply"; return 1
   fi
-  tree3=$(snapshot "$p" "$t/i3"); st2=$(wt_status "$p")
+  # The patch must rebuild the snapshot, or a patch that holds only some of the edits would pass the check above.
+  tree2=$(GIT_INDEX_FILE=$t/i2 git -C "$p" write-tree 2>/dev/null)
+  if [ -z "$tree2" ] || [ "$tree2" != "$tree1" ]; then
+    rm -f "$f"; rm -rf "$t"; AR_WHY="cannot archive: the patch does not rebuild the snapshot"; return 1
+  fi
+  # The status is read first, so an edit between the two reads changes the snapshot and is caught by the compare below.
+  st2=$(wt_status "$p"); tree3=$(snapshot "$p" "$t/i3")
   rm -rf "$t"
   if nested_repo "$p"; then AR_WHY="nested repo"; return 1; fi
   if has_ignored "$p"; then AR_WHY="ignored files"; return 1; fi
@@ -230,7 +244,7 @@ sweep_worktree() {
   # git status hides edits to assume-unchanged and skip-worktree files, so such a worktree would look clean.
   git -C "$p" ls-files -v 2>/dev/null | grep -q '^[a-zS] ' && { keep "hidden changes"; return 0; }
   if [ -n "$st" ]; then
-    dirty_submodule "$p" "$st" && { keep "submodule changes"; return 0; }
+    dirty_submodule "$p" && { keep "submodule changes"; return 0; }
     converted_files "$p" && { keep "converted files"; return 0; }
     staged_changes "$p" && { keep "staged changes"; return 0; }
     if recent "$p" 10080; then
@@ -243,7 +257,7 @@ sweep_worktree() {
   assess "$sha" "$UP_NAME" "$UP_OWNER"
   [ "$A_STATE" = done ] || { keep "$A_WHY"; return 0; }
   # Removing a worktree drops its own HEAD reflog, which can be the only holder of a commit made on a detached HEAD.
-  out=$(git -C "$p" reflog show --format=%H HEAD 2>/dev/null)
+  out=$(git -C "$p" reflog show --format=%H HEAD 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   out=$(git -C "$MAIN" rev-list $out --not "$sha" --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
   if [ -z "$st" ]; then
@@ -288,7 +302,7 @@ sweep_branch() {
   upstream_of "$b"
   assess "$tip" "$UP_NAME" "$UP_OWNER"
   [ "$A_STATE" = done ] || { keep "$A_WHY"; return 0; }
-  shas=$(git -C "$MAIN" reflog show --format=%H "refs/heads/$b" 2>/dev/null)
+  shas=$(git -C "$MAIN" reflog show --format=%H "refs/heads/$b" 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   out=$(git -C "$MAIN" rev-list $shas --not $tip --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
   if [ "$DRY" != 1 ]; then

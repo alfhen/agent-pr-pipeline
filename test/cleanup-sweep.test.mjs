@@ -152,6 +152,8 @@ hook() {
 case "$FAKE_GIT_MODE" in
   applyfail) if has " apply " && has "--check"; then echo "fake git: apply failed" >&2; exit 1; fi ;;
   onapply) if has " apply " && has "--check"; then fire && hook; fi ;;
+  applynoop) if has " apply " && ! has "--check"; then exit 0; fi ;;
+  reflogfail) if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
   onpatch) if has " diff " && has "--cached" && has "--binary"; then fire && hook; fi ;;
 esac
 exec ${REAL_GIT} "$@"
@@ -226,6 +228,12 @@ test('a failed search prints KEPT cannot read', () => {
 test('a search with incomplete_results true and no items prints KEPT cannot read', () => {
   const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
   put(t, `search__issues@q=repo:o__r+is:pr+is:open+${w.sha}`, { incomplete_results: true, items: [] })
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'cannot read'); assertSibling(t, r, s)
+})
+test('a search answer with no items array prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  put(t, `search__issues@q=repo:o__r+is:pr+is:open+${w.sha}`, { incomplete_results: false })
   const r = sweep(t)
   keptAndThere(t, r, w, 'cannot read'); assertSibling(t, r, s)
 })
@@ -353,6 +361,28 @@ test('a dirty tracked submodule prints KEPT submodule changes', () => {
   assert.match(must(w.path, 'status', '--porcelain', '--ignore-submodules=none'), /subm/)
   const r = sweep(t)
   keptAndThere(t, r, w, 'submodule changes'); assert.equal(archived(t).length, 0)
+})
+test('a dirty submodule in a path with a space prints KEPT submodule changes, also with another edited file', () => {
+  const t = build()
+  const sub = join(t.dir, 'sub.git'); must(t.dir, 'init', '-q', '-b', 'main', sub)
+  writeFileSync(join(sub, 's.txt'), 's\n'); must(sub, 'add', '.'); must(sub, 'commit', '-qm', 's')
+  git(t.repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor SDK'])
+  must(t.repo, 'commit', '-qm', 'add submodule'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.wt('wf_x-1', { commit: false })
+  git(w.path, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '-q'])
+  t.known(w.sha, { pulls: MERGED, name: w.branch })
+  writeFileSync(join(w.path, 'vendor SDK/s.txt'), 'edited\n'); writeFileSync(join(w.path, 'a.txt'), 'other edit\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodule changes'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'vendor SDK/s.txt'), 'utf8'), 'edited\n')
+})
+test('core.autocrlf=input with an untracked CRLF file prints KEPT converted files', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(t.repo, 'config', 'core.autocrlf', 'input')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'crlf.txt'), 'utf8'), 'one\r\ntwo\r\n')
 })
 test('a changed file with a filter attribute prints KEPT converted files', () => {
   const t = build()
@@ -561,6 +591,35 @@ test('an aged dirty worktree with a staged then edited file prints KEPT staged c
   assert.equal(must(w.path, 'show', ':work'), 'staged'); assert.equal(readFileSync(join(w.path, 'work'), 'utf8'), 'edited again\n')
 })
 
+test('a staged deletion with an untracked replacement prints KEPT staged changes and gets no patch', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  must(w.path, 'rm', '-q', 'work'); writeFileSync(join(w.path, 'work'), 'again\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  assertKept(r, w.path, 'staged changes'); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/)); assert.equal(archived(t).length, 0)
+  assert.equal(must(w.path, 'status', '--porcelain', '--', 'work'), 'D  work\n?? work')
+})
+test('an external diff driver that prints nothing does not make the patch empty (no-ext-diff)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { GIT_EXTERNAL_DIFF: 'true' } })
+  const line = r.lines.find(l => l.startsWith('ARCHIVED '))
+  assert.ok(line, r.out)
+  assert.ok(readFileSync(line.slice(9), 'utf8').includes('UNIQUE-MARKER-123'))
+  assertRemoved(r, w.path)
+})
+test('a patch that does not rebuild the snapshot prints KEPT cannot archive and the worktree stays', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'applynoop' } })
+  assertKept(r, w.path, 'cannot archive'); assert.ok(existsSync(w.path)); assert.ok(!hasLine(r, /^REMOVED/))
+  assert.equal(archived(t).length, 0)
+})
+test('a reflog that cannot be read prints KEPT cannot read the reflog, for a worktree and for a branch', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); const b = 'done-b'
+  branch(t, b, { compare: 'behind' })
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'reflogfail' } })
+  assertKept(r, w.path, 'cannot read the reflog'); assert.ok(existsSync(w.path))
+  assertKept(r, `branch ${b}`, 'cannot read the reflog'); assert.ok(branches(t).includes(b))
+})
+
 // ---- local branches ----
 test('sweep removes a finished local branch', () => {
   const t = build()
@@ -689,7 +748,8 @@ const failCall = (t, pattern, text) => {
   chmodSync(join(t.bin, 'gh'), 0o755)
 }
 const failingGh = (t, text) => {
-  writeFileSync(join(t.bin, 'gh'), `#!/bin/bash\necho "gh $*" >> ${t.dir}/ghlog2\necho ${JSON.stringify(text)} >&2\nexit 1\n`); chmodSync(join(t.bin, 'gh'), 0o755)
+  const log2 = `'${join(t.dir, 'ghlog2').replace(/'/g, `'\\''`)}'`
+  writeFileSync(join(t.bin, 'gh'), `#!/bin/bash\necho "gh $*" >> ${log2}\necho ${JSON.stringify(text)} >&2\nexit 1\n`); chmodSync(join(t.bin, 'gh'), 0o755)
 }
 for (const [label, text] of [['a network error', 'error connecting to api.github.com'], ['a 422 with No commit found for SHA', null]]) {
   test(`when every GitHub read fails with ${label}, the sweep removes nothing, exits 0 and sends no write call`, () => {

@@ -230,6 +230,7 @@ test('the script never forces a worktree removal', () => {
   const at = src.indexOf(forced[0])
   const fn = src.slice(src.indexOf('sweep_worktree() {'), src.indexOf('sweep_branch() {'))
   assert.ok(fn.includes(forced[0]))
+  assert.ok(fn.includes('sweep_archive "$p" "$st"'))
   assert.ok(fn.indexOf('sweep_archive "$p" "$st"') < fn.indexOf(forced[0]))
   const archive = src.slice(src.indexOf('sweep_archive() {'), src.indexOf('sweep_worktree() {'))
   assert.ok(archive.indexOf('apply --check') > 0 && archive.indexOf('apply --check') < archive.indexOf('tree3='))
