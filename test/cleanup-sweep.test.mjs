@@ -725,7 +725,7 @@ test('a staged deletion with an untracked replacement and a newline in the name 
   const w = t.doneWt('wf_x-1')
   must(w.path, 'rm', '-q', '--', n); writeFileSync(join(w.path, n), 'again\n'); ageAll(w.path, 8 * DAY)
   const r = sweep(t)
-  assert.equal(readFileSync(join(w.path, n), 'utf8'), 'again\n'); assert.equal(archived(t).length, 0); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/), r.out)
+  assert.equal(readFileSync(join(w.path, n), 'utf8'), 'again\n'); assertKept(r, w.path, 'staged changes'); assert.equal(archived(t).length, 0); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/), r.out)
 })
 test('an aged dirty worktree with a staged then edited file prints KEPT staged changes and gets no patch', () => {
   const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)

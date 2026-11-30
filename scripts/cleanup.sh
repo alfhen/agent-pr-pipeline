@@ -10,7 +10,8 @@
 # PRs land by squash merge, so git branch -d never succeeds for a writer's branch.
 # sweep cleans the wf_ and agent- worktrees and the local branches of the repo that <folder> belongs to (any folder of it, a session
 # worktree included). It prints REMOVED, KEPT <why>, ARCHIVED <patch> or REMOTE, reads GitHub only through gh-read.sh, makes no
-# write call, and deletes no remote branch. --dry-run prints the same lines and changes nothing.
+# write call, and deletes no remote branch. --dry-run changes nothing and prints the same lines, except that a dirty worktree prints
+# ARCHIVED <path> (dry run: not written), a prediction: the real run may print KEPT after its snapshot, read-back and rechecks.
 # --force is used only in the archive path of sweep: a dirty worktree whose head is done is removed after a patch of its changes is
 # written and read back, and after a fresh snapshot equals the first one. A small window remains after that snapshot: it spans the checks
 # that follow (the temporary folder, nested repos, ignored files, submodule state, worktree refs and HEAD) up to the removal, and an edit
