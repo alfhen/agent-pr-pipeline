@@ -1,0 +1,939 @@
+// cleanup.sh sweep against real temporary git repos and worktrees, with test/fake-gh for GitHub. Every run sets AGENT_PR_PIPELINE_HOME to a
+// temp folder, so nothing touches the real ~/.agent-pr-pipeline, and the repos are built in a temp folder, never in the checkout.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, copyFileSync, chmodSync, realpathSync, readdirSync, statSync, rmSync, renameSync, appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const DAY = 86400000
+const OLD = '2020-01-01T00:00:00Z'
+const GIT_ENV = {
+  ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_DATE: OLD, GIT_COMMITTER_DATE: OLD, PIPELINE_TEST_FAST: '1',
+}
+const REAL_GIT = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim()
+const dirs = []
+process.on('exit', () => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
+
+const git = (cwd, args, env = {}) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...GIT_ENV, ...env } })
+  return { status: r.status, out: r.stdout.trim() }
+}
+const must = (cwd, ...args) => { const r = git(cwd, args); assert.equal(r.status, 0, args.join(' ')); return r.out }
+const stamp = ms => {
+  const d = new Date(Date.now() - ms); const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`
+}
+const ageAll = (path, ms) => spawnSync('find', [path, '-exec', 'touch', '-h', '-t', stamp(ms), '{}', '+'])
+const ageOne = (path, ms) => spawnSync('touch', ['-h', '-t', stamp(ms), path])
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const put = (t, name, v) => writeFileSync(join(t.fx, `${name}.json`), typeof v === 'string' ? v : JSON.stringify(v))
+const MERGED = [{ state: 'closed', merged_at: '2020-01-02T00:00:00Z' }]
+const OPEN = [{ state: 'open', merged_at: null }]
+
+// The repo has two commits on main, both pushed to a bare origin whose configured URL is https://github.com/o/r.git (insteadOf sends the
+// transfers to the local bare repo, so the configured URL is what the origin check reads). fx holds the GitHub fixtures.
+const build = () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sweep-test-'))); dirs.push(dir)
+  const t = { dir, repo: join(dir, 'repo'), bin: join(dir, 'bin'), fx: join(dir, 'fx'), home: join(dir, 'home'), hh: join(dir, 'hh'), origin: join(dir, 'origin.git'), log: join(dir, 'ghlog') }
+  for (const d of [t.repo, t.bin, t.fx, t.home, t.hh]) mkdirSync(d)
+  copyFileSync(join(root, 'test/fake-gh'), join(t.bin, 'gh')); chmodSync(join(t.bin, 'gh'), 0o755)
+  must(dir, 'init', '-q', '--bare', t.origin)
+  must(t.repo, 'init', '-q', '-b', 'main')
+  must(t.repo, 'config', `url.${t.origin}.insteadOf`, 'https://github.com/o/r.git')
+  must(t.repo, 'remote', 'add', 'origin', 'https://github.com/o/r.git')
+  writeFileSync(join(t.repo, 'a.txt'), 'a\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'base')
+  writeFileSync(join(t.repo, 'a.txt'), 'a2\n'); must(t.repo, 'commit', '-qam', 'second')
+  must(t.repo, 'push', '-q', 'origin', 'main')
+  t.mainSha = must(t.repo, 'rev-parse', 'main')
+  t.baseSha = must(t.repo, 'rev-parse', 'main~1')
+  put(t, 'repos__o__r', { default_branch: 'main' })
+  // GitHub knows a sha. o.pulls lists the PRs of the commit, o.compare is the compare status, o.search the open PRs the search finds, and
+  // o.open and o.closed answer the head lookups of branch o.name for the owner o.owner.
+  t.known = (sha, o = {}) => {
+    put(t, `repos__o__r__commits__${sha}`, { sha })
+    if (o.pulls2) { put(t, `repos__o__r__commits__${sha}__pulls.1`, o.pulls ?? []); put(t, `repos__o__r__commits__${sha}__pulls.2`, o.pulls2) } else put(t, `repos__o__r__commits__${sha}__pulls`, o.pulls ?? [])
+    put(t, `repos__o__r__compare__main...${sha}`, { status: o.compare ?? 'diverged' })
+    put(t, `search__issues@q=repo:o__r+is:pr+is:open+${sha}`, { incomplete_results: false, items: o.search ?? [] })
+    if (o.name) t.lookup(o.name, o)
+  }
+  t.lookup = (name, o = {}) => {
+    const owner = o.owner ?? 'o'
+    put(t, `repos__o__r__pulls@state=open&head=${owner}:${name}`, o.open ?? [])
+    put(t, `repos__o__r__pulls@state=closed&head=${owner}:${name}`, o.closed ?? [])
+  }
+  // A worktree under .claude/worktrees with one commit, pushed with an upstream, with every file and folder aged.
+  t.wt = (name, o = {}) => {
+    const path = join(t.repo, '.claude/worktrees', name)
+    const branch = o.branch === undefined ? `worktree-${name}` : o.branch
+    if (branch) must(t.repo, 'worktree', 'add', '-q', '-b', branch, path, o.from ?? 'main')
+    else must(t.repo, 'worktree', 'add', '-q', '--detach', path, o.from ?? 'main')
+    if (o.commit !== false) {
+      writeFileSync(join(path, 'work'), 'work\n'); writeFileSync(join(path, `id-${name}`), `${name}\n`); must(path, 'add', '.'); must(path, 'commit', '-qm', `work ${name}`)
+      if (branch && o.push !== false) must(path, 'push', '-q', '-u', 'origin', branch)
+    }
+    const sha = must(path, 'rev-parse', 'HEAD')
+    ageAll(path, o.age ?? 2 * DAY)
+    return { path, branch, sha, name }
+  }
+  // A worktree whose tip GitHub holds and lists one merged PR for.
+  t.doneWt = (name, o = {}) => {
+    const w = t.wt(name, o)
+    t.known(w.sha, { pulls: MERGED, name: w.branch, ...o })
+    return w
+  }
+  return t
+}
+// commit-tree needs a tree: build the one-file tree through a temporary index, so the main checkout is never changed.
+const commitOn = (t, parent, text) => {
+  const env = { GIT_INDEX_FILE: join(t.dir, `idx-${Math.random().toString(36).slice(2)}`) }
+  assert.equal(git(t.repo, ['read-tree', parent], env).status, 0)
+  writeFileSync(join(t.dir, 'blob.txt'), text)
+  const h = must(t.repo, 'hash-object', '-w', join(t.dir, 'blob.txt'))
+  assert.equal(git(t.repo, ['update-index', '--add', '--cacheinfo', `100644,${h},branch.txt`], env).status, 0)
+  const tree = git(t.repo, ['write-tree'], env).out
+  return must(t.repo, 'commit-tree', tree, '-p', parent, '-m', text)
+}
+// A branch with no worktree. By default it holds one commit of its own, is pushed with an upstream, and GitHub knows the tip.
+const branch = (t, name, o = {}) => {
+  const sha = o.at ?? commitOn(t, t.baseSha, name)
+  must(t.repo, 'branch', name, sha)
+  if (o.push !== false) must(t.repo, 'push', '-q', '-u', 'origin', name)
+  if (o.known !== false) t.known(sha, { name, ...o })
+  return sha
+}
+
+const run = (t, args, { cwd, env = {} } = {}) => {
+  const r = spawnSync('bash', [join(root, 'scripts/cleanup.sh'), ...args], {
+    cwd: cwd ?? t.dir, encoding: 'utf8',
+    env: { ...GIT_ENV, PATH: `${env.PATHPRE ? env.PATHPRE + ':' : ''}${t.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: t.fx, FAKE_GH_LOG: t.log, HOME: t.hh, AGENT_PR_PIPELINE_HOME: t.home, ...env },
+  })
+  const out = r.stdout + r.stderr
+  return { status: r.status, out, lines: out.split('\n').filter(Boolean) }
+}
+const sweep = (t, o = {}) => run(t, ['sweep', o.repo ?? 'o/r', o.folder ?? t.repo, ...(o.args ?? [])], o)
+const branches = t => must(t.repo, 'branch', '--format=%(refname:short)').split('\n')
+const worktreeList = t => must(t.repo, 'worktree', 'list')
+const hasLine = (r, re) => r.lines.some(l => re.test(l))
+const keptLine = (r, subject, why) => hasLine(r, new RegExp(`^KEPT ${esc(subject)} .*${esc(why)}`))
+const assertKept = (r, subject, why) => assert.ok(keptLine(r, subject, why), `no "KEPT ${subject} ... ${why}" in:\n${r.out}`)
+const assertRemoved = (r, subject) => assert.ok(hasLine(r, new RegExp(`^REMOVED ${esc(subject)}( |$)`)), `no "REMOVED ${subject}" in:\n${r.out}`)
+// A done sibling that the same run removes, so a run that prints nothing cannot pass a test of a KEPT line.
+const sibling = t => t.doneWt('wf_ok-1')
+const assertSibling = (t, r, s) => { assertRemoved(r, s.path); assert.ok(!existsSync(s.path)) }
+
+const dirty = w => {
+  writeFileSync(join(w.path, 'work'), 'modified\n')
+  writeFileSync(join(w.path, 'new.txt'), 'UNIQUE-MARKER-123\n')
+  writeFileSync(join(w.path, 'bin.dat'), Buffer.from([0, 1, 2, 255, 0, 254, 7]))
+  ageAll(w.path, 8 * DAY)
+}
+const archived = t => { const d = join(t.home, 'archive/o-r'); return existsSync(d) ? readdirSync(d).map(f => join(d, f)) : [] }
+
+// A git stand-in first on PATH. FAKE_GIT_MODE picks what it does once, then it runs the real git.
+const fakeGit = t => {
+  const d = join(t.dir, 'fakegit'); mkdirSync(d, { recursive: true })
+  writeFileSync(join(d, 'git'), `#!/bin/bash
+a=" $* "
+has() { [[ $a == *"$1"* ]]; }
+fire() { [ -e "$FAKE_GIT_DONE" ] && return 1; : > "$FAKE_GIT_DONE"; return 0; }
+hook() {
+  case "$FAKE_GIT_ACTION" in
+    edit) echo more >> "$FAKE_GIT_FILE" ;;
+    ignore) echo secret > "$FAKE_GIT_FILE" ;;
+    repo) "$REAL_GIT" init -q "$FAKE_GIT_FILE" ;;
+    commit) "$REAL_GIT" -C "$FAKE_GIT_FILE" commit -q --allow-empty -m moved ;;
+    wtref) "$REAL_GIT" -C "$FAKE_GIT_FILE" update-ref refs/rewritten/late HEAD ;;
+  esac
+}
+case "$FAKE_GIT_MODE" in
+  applyfail) if has " apply " && has "--check"; then echo "fake git: apply failed" >&2; exit 1; fi ;;
+  onapply) if has " apply " && has "--check"; then fire && hook; fi ;;
+  applynoop) if has " apply " && ! has "--check"; then exit 0; fi ;;
+  lsfail) if has " ls-files " && has "--ignored"; then echo "fake git: ls-files failed" >&2; exit 1; fi ;;
+  attrfail) if has " check-attr "; then echo "fake git: check-attr failed" >&2; exit 1; fi ;;
+  lsvfail) if has " ls-files -v"; then echo "fake git: ls-files -v failed" >&2; exit 1; fi ;;
+  reflogfail)if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
+  onrevlist) if has " rev-list "; then fire && hook; fi ;;
+  onpatch) if has " diff " && has "--cached" && has "--binary"; then fire && hook; fi ;;
+esac
+exec "$REAL_GIT" "$@"
+`)
+  chmodSync(join(d, 'git'), 0o755)
+  return { PATHPRE: d, REAL_GIT, FAKE_GIT_DONE: join(t.dir, 'fake-git-done') }
+}
+
+test('sweep removes a finished pipeline worktree and its branch', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1')
+  const r = sweep(t)
+  assert.equal(r.status, 0)
+  assertRemoved(r, w.path)
+  assert.ok(hasLine(r, /^REMOVED branch worktree-wf_x-1$/), r.out)
+  assert.ok(!existsSync(w.path))
+  assert.ok(!worktreeList(t).includes('wf_x-1'))
+  assert.ok(!branches(t).includes('worktree-wf_x-1'))
+  assert.ok(branches(t).includes('main'))
+})
+
+// ---- commit reads: not on GitHub, cannot read ----
+const failCommit = (t, w, text) => writeFileSync(join(t.fx, `repos__o__r__commits__${w.sha}.GET.error`), text)
+const keptAndThere = (t, r, w, why) => {
+  assertKept(r, w.path, why)
+  assert.ok(existsSync(w.path)); assert.ok(branches(t).includes(w.branch))
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED (branch )?${esc(w.branch)}$|^REMOVED ${esc(w.path)}`)), r.out)
+}
+
+test('a 422 with the real text prints KEPT not on GitHub', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  failCommit(t, w, `No commit found for SHA: ${w.sha} (HTTP 422)`)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'not on GitHub'); assertSibling(t, r, s)
+  assert.ok(!hasLine(r, new RegExp(`^KEPT ${esc(w.path)} .*cannot read`)))
+})
+test('a commit that GitHub answers with a 404 prints KEPT not on GitHub', () => {
+  const t = build(); const s = sibling(t); const w = t.wt('wf_x-1')
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'not on GitHub'); assertSibling(t, r, s)
+})
+test('a branch whose tip is not on GitHub prints KEPT not on GitHub', () => {
+  const t = build(); const s = sibling(t)
+  branch(t, 'done-b', { compare: 'behind' })
+  branch(t, 'far-b', { known: false })
+  const r = sweep(t)
+  assertKept(r, 'branch far-b', 'not on GitHub'); assert.ok(branches(t).includes('far-b'))
+  assertRemoved(r, 'branch done-b'); assertSibling(t, r, s)
+})
+test('a commit read that fails with a network error prints KEPT cannot read and removes nothing', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  failCommit(t, w, 'error connecting to api.github.com')
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'cannot read')
+  assert.ok(!hasLine(r, /not on GitHub/)); assert.ok(!hasLine(r, /^REMOVED/))
+})
+test('a 422 with another text prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  failCommit(t, w, 'Validation Failed (HTTP 422)')
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'cannot read'); assert.ok(!hasLine(r, /not on GitHub/)); assertSibling(t, r, s)
+})
+test('a failed search prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  writeFileSync(join(t.fx, 'search__issues.GET.error'), 'HTTP 403: rate limit exceeded')
+  rmSync(join(t.fx, `search__issues@q=repo:o__r+is:pr+is:open+${w.sha}.json`))
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'cannot read')
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)))
+  void s
+})
+test('a search with incomplete_results true and no items prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  put(t, `search__issues@q=repo:o__r+is:pr+is:open+${w.sha}`, { incomplete_results: true, items: [] })
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'cannot read'); assertSibling(t, r, s)
+})
+test('a search answer with no items array prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  put(t, `search__issues@q=repo:o__r+is:pr+is:open+${w.sha}`, { incomplete_results: false })
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'cannot read'); assertSibling(t, r, s)
+})
+test('a failed branch read prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t)
+  branch(t, 'done-b', { compare: 'behind' })
+  const sha = branch(t, 'bad-b', { compare: 'behind' })
+  writeFileSync(join(t.fx, `repos__o__r__commits__${sha}__pulls.GET.error`), 'error connecting to api.github.com')
+  const r = sweep(t)
+  assertKept(r, 'branch bad-b', 'cannot read'); assert.ok(branches(t).includes('bad-b'))
+  assertRemoved(r, 'branch done-b'); assertSibling(t, r, s)
+})
+test('a failed closed lookup prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t)
+  branch(t, 'done-b', { compare: 'behind' })
+  branch(t, 'bad-b')
+  failCall(t, 'state=closed&head=o:bad-b', 'error connecting to api.github.com')
+  const r = sweep(t)
+  assertKept(r, 'branch bad-b', 'cannot read'); assert.ok(branches(t).includes('bad-b'))
+  assertRemoved(r, 'branch done-b'); assertSibling(t, r, s)
+})
+test('a closed lookup answered with HTTP 404 prints KEPT cannot read', () => {
+  const t = build(); const s = sibling(t)
+  branch(t, 'done-b', { compare: 'behind' })
+  branch(t, 'bad-b')
+  rmSync(join(t.fx, 'repos__o__r__pulls@state=closed&head=o:bad-b.json'))
+  const r = sweep(t)
+  assertKept(r, 'branch bad-b', 'cannot read'); assert.ok(!hasLine(r, /branch bad-b .*not on GitHub/)); assert.ok(branches(t).includes('bad-b'))
+  assertRemoved(r, 'branch done-b'); assertSibling(t, r, s)
+})
+
+// ---- local keep rules ----
+test('a file changed in the last 24 hours under an old top folder prints KEPT changed in the last 24 hours', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  mkdirSync(join(w.path, 'sub')); writeFileSync(join(w.path, 'sub/n.txt'), 'n')
+  ageOne(join(w.path, 'sub'), 3 * DAY); ageOne(w.path, 3 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'changed in the last 24 hours'); assertSibling(t, r, s)
+})
+test('a tracked file deleted one hour ago prints KEPT changed in the last 24 hours', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  rmSync(join(w.path, 'work')); ageOne(w.path, 3600000)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'changed in the last 24 hours'); assertSibling(t, r, s)
+})
+test('a branch reflog entry from the last hour prints KEPT changed in the last 24 hours, also at a 30-day-old commit', () => {
+  const t = build(); const s = sibling(t)
+  const hour = new Date(Date.now() - 3600000).toISOString().replace(/\.\d+Z$/, 'Z')
+  const sha = commitOn(t, t.baseSha, 'fresh'); must(t.repo, 'push', '-q', 'origin', `${sha}:refs/heads/fresh`)
+  git(t.repo, ['branch', 'fresh', sha], { GIT_COMMITTER_DATE: hour }); t.known(sha, { name: 'fresh', compare: 'behind' })
+  const r = sweep(t)
+  assertKept(r, 'branch fresh', 'changed in the last 24 hours'); assert.ok(branches(t).includes('fresh'))
+  // The same branch made one hour ago at a commit 30 days old.
+  const u = build(); const s2 = sibling(u)
+  git(u.repo, ['branch', 'recent', u.baseSha], { GIT_COMMITTER_DATE: hour }); u.known(u.baseSha, { name: 'recent', compare: 'behind' })
+  const r2 = sweep(u)
+  assertKept(r2, 'branch recent', 'changed in the last 24 hours'); assert.ok(branches(u).includes('recent'))
+  assertSibling(t, r, s); assertSibling(u, r2, s2)
+})
+test('a dirty worktree whose files are 8 days old and a tracked file deleted 2 days ago prints KEPT changed in the last 7 days', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  ageAll(w.path, 8 * DAY); rmSync(join(w.path, 'work')); ageOne(w.path, 2 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'changed in the last 7 days'); assertSibling(t, r, s)
+  assert.equal(archived(t).length, 0)
+})
+test('a dirty worktree newer than 7 days prints KEPT uncommitted changes', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  writeFileSync(join(w.path, 'work'), 'edited\n'); ageAll(w.path, 3 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'uncommitted changes'); assertSibling(t, r, s)
+  assert.equal(readFileSync(join(w.path, 'work'), 'utf8'), 'edited\n')
+})
+test('the worktree that holds the current folder prints KEPT current folder', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  mkdirSync(join(w.path, 'sub'))
+  ageAll(w.path, 3 * DAY)
+  const r = sweep(t, { cwd: join(w.path, 'sub') })
+  keptAndThere(t, r, w, 'current folder'); assertSibling(t, r, s)
+})
+test('a checkout folder inside an aged wf_ worktree, started from another cwd, prints KEPT current folder', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  mkdirSync(join(w.path, 'sub')); ageAll(w.path, 3 * DAY)
+  const r = sweep(t, { folder: join(w.path, 'sub') })
+  keptAndThere(t, r, w, 'current folder'); assertSibling(t, r, s)
+})
+test('a locked worktree prints KEPT locked', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  must(t.repo, 'worktree', 'lock', w.path)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'locked'); assertSibling(t, r, s)
+})
+test('an untracked nested repo in a dirty worktree prints KEPT nested repo', () => {
+  const t = build(); const s = sibling(t); const w = t.doneWt('wf_x-1')
+  mkdirSync(join(w.path, 'inner')); must(join(w.path, 'inner'), 'init', '-q'); writeFileSync(join(w.path, 'inner/f'), 'f')
+  ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'nested repo'); assertSibling(t, r, s); assert.equal(archived(t).length, 0)
+})
+test('a clean worktree with an ignored .env prints KEPT ignored files and .env stays', () => {
+  const t = build(); const s = sibling(t)
+  writeFileSync(join(t.repo, '.gitignore'), '.env\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'ignore'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, '.env'), 'SECRET=1\n'); ageAll(w.path, 3 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'ignored files'); assert.equal(readFileSync(join(w.path, '.env'), 'utf8'), 'SECRET=1\n')
+  assert.ok(s)
+})
+test('a dirty worktree with an ignored file prints KEPT ignored files', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitignore'), '.env\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'ignore'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1'); dirty(w); writeFileSync(join(w.path, '.env'), 'SECRET=1\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'ignored files'); assert.equal(archived(t).length, 0)
+})
+test('a dirty tracked submodule prints KEPT submodule changes', () => {
+  const t = build()
+  const sub = join(t.dir, 'sub.git'); must(t.dir, 'init', '-q', '-b', 'main', sub)
+  writeFileSync(join(sub, 's.txt'), 's\n'); must(sub, 'add', '.'); must(sub, 'commit', '-qm', 's')
+  git(t.repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'subm'])
+  must(t.repo, 'commit', '-qm', 'add submodule'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.wt('wf_x-1', { commit: false })
+  git(w.path, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '-q'])
+  t.known(w.sha, { pulls: MERGED, name: w.branch })
+  writeFileSync(join(w.path, 'subm/s.txt'), 'edited\n'); ageAll(w.path, 8 * DAY)
+  assert.match(must(w.path, 'status', '--porcelain', '--ignore-submodules=none'), /subm/)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodule changes'); assert.equal(archived(t).length, 0)
+})
+test('a dirty submodule in a path with a space prints KEPT submodule changes, also with another edited file', () => {
+  const t = build()
+  const sub = join(t.dir, 'sub.git'); must(t.dir, 'init', '-q', '-b', 'main', sub)
+  writeFileSync(join(sub, 's.txt'), 's\n'); must(sub, 'add', '.'); must(sub, 'commit', '-qm', 's')
+  git(t.repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor SDK'])
+  must(t.repo, 'commit', '-qm', 'add submodule'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.wt('wf_x-1', { commit: false })
+  git(w.path, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '-q'])
+  t.known(w.sha, { pulls: MERGED, name: w.branch })
+  writeFileSync(join(w.path, 'vendor SDK/s.txt'), 'edited\n'); writeFileSync(join(w.path, 'a.txt'), 'other edit\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodule changes'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'vendor SDK/s.txt'), 'utf8'), 'edited\n')
+})
+test('a dirty worktree with an initialized submodule holding a local-only commit prints KEPT and keeps the commit', () => {
+  const t = build()
+  const sub = join(t.dir, 'sub.git'); must(t.dir, 'init', '-q', '-b', 'main', sub)
+  writeFileSync(join(sub, 's.txt'), 's\n'); must(sub, 'add', '.'); must(sub, 'commit', '-qm', 's')
+  git(t.repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor'])
+  must(t.repo, 'commit', '-qm', 'add submodule'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.wt('wf_x-1', { commit: false })
+  git(w.path, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '-q'])
+  t.known(w.sha, { pulls: MERGED, name: w.branch })
+  const v = join(w.path, 'vendor')
+  must(v, 'checkout', '-q', '-b', 'local'); writeFileSync(join(v, 'n.txt'), 'n\n'); must(v, 'add', '.')
+  must(v, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'local only')
+  const c = must(v, 'rev-parse', 'HEAD').trim()
+  must(v, 'checkout', '-q', '--detach', 'HEAD~1')
+  writeFileSync(join(w.path, 'a.txt'), 'edit\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodules or worktree refs'); assert.equal(archived(t).length, 0)
+  assert.equal(git(v, ['cat-file', '-e', c]).status, 0)
+})
+test('a dirty worktree with a submodule cloned in place holding a local-only commit prints KEPT and keeps the commit', () => {
+  const t = build()
+  const sub = join(t.dir, 'sub.git'); must(t.dir, 'init', '-q', '-b', 'main', sub)
+  writeFileSync(join(sub, 's.txt'), 's\n'); must(sub, 'add', '.'); must(sub, 'commit', '-qm', 's')
+  git(t.repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor'])
+  must(t.repo, 'commit', '-qm', 'add submodule'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.wt('wf_x-1', { commit: false })
+  const v = join(w.path, 'vendor')
+  rmSync(v, { recursive: true, force: true })
+  must(w.path, 'clone', '-q', sub, v)
+  t.known(w.sha, { pulls: MERGED, name: w.branch })
+  must(v, 'checkout', '-q', '-b', 'local'); writeFileSync(join(v, 'n.txt'), 'n\n'); must(v, 'add', '.')
+  must(v, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'local only')
+  const c = must(v, 'rev-parse', 'HEAD').trim()
+  must(v, 'checkout', '-q', '--detach', 'HEAD~1')
+  writeFileSync(join(w.path, 'a.txt'), 'edit\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodules or worktree refs'); assert.equal(archived(t).length, 0)
+  assert.equal(git(v, ['cat-file', '-e', c]).status, 0)
+})
+test('a dirty worktree with a per-worktree ref prints KEPT and keeps the ref', () => {
+  const t = build()
+  const w = t.wt('wf_x-1', { commit: false })
+  t.known(w.sha, { pulls: MERGED, name: w.branch })
+  must(w.path, 'config', 'extensions.worktreeConfig', 'true')
+  must(w.path, 'update-ref', 'refs/worktree/keep', w.sha)
+  writeFileSync(join(w.path, 'a.txt'), 'edit\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodules or worktree refs'); assert.equal(archived(t).length, 0)
+  assert.equal(git(w.path, ['rev-parse', '--verify', 'refs/worktree/keep']).status, 0)
+})
+test('a clean worktree with a per-worktree ref to an unpushed commit prints KEPT and keeps the commit', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1')
+  must(w.path, 'config', 'extensions.worktreeConfig', 'true')
+  writeFileSync(join(w.path, 'n.txt'), 'only here\n')
+  must(w.path, 'add', 'n.txt'); must(w.path, 'commit', '-qm', 'local only')
+  const c = must(w.path, 'rev-parse', 'HEAD').trim()
+  must(w.path, 'update-ref', 'refs/worktree/k', c)
+  must(w.path, 'reset', '-q', '--hard', w.sha); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodules or worktree refs')
+  assert.equal(git(w.path, ['cat-file', '-e', c]).status, 0)
+})
+test('core.autocrlf=input with an untracked CRLF file prints KEPT converted files', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(t.repo, 'config', 'core.autocrlf', 'input')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'crlf.txt'), 'utf8'), 'one\r\ntwo\r\n')
+})
+test('core.autocrlf=2 (true to git) with an untracked CRLF file prints KEPT converted files', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(t.repo, 'config', 'core.autocrlf', '2')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('a bare core.autocrlf line (true to git) with an untracked CRLF file prints KEPT converted files', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); appendFileSync(join(t.repo, '.git/config'), '[core]\n\tautocrlf\n')
+  assert.equal(git(t.repo, ['config', '--type=bool', '--get', 'core.autocrlf']).out, 'true')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'crlf.txt'), 'utf8'), 'one\r\ntwo\r\n')
+})
+test('core.autocrlf=false still archives an untracked file', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(t.repo, 'config', 'core.autocrlf', 'false')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  assert.ok(hasLine(r, /^ARCHIVED /), r.out); assertRemoved(r, w.path)
+})
+test('a worktree with a refs/rewritten ref to a commit nothing else holds prints KEPT and keeps the commit', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1')
+  const c = commitOn(t, t.baseSha, 'only-rewritten')
+  must(w.path, 'update-ref', 'refs/rewritten/keep', c); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodules or worktree refs')
+  assert.equal(git(w.path, ['rev-parse', '--verify', 'refs/rewritten/keep']).status, 0)
+  assert.equal(git(t.repo, ['cat-file', '-e', c]).status, 0)
+})
+test('a failed ls-files read keeps a clean worktree (ignored files)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'lsfail' } })
+  assertKept(r, w.path, 'ignored files'); assert.ok(existsSync(w.path)); assert.ok(!hasLine(r, /^REMOVED/), r.out)
+})
+test('a per-worktree ref made after the GitHub reads keeps a clean worktree', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'wtref', FAKE_GIT_FILE: w.path } })
+  assertKept(r, w.path, 'submodules or worktree refs'); assert.ok(existsSync(w.path))
+  assert.equal(git(w.path, ['rev-parse', '--verify', 'refs/rewritten/late']).status, 0)
+})
+test('an ignored file made after the GitHub reads keeps a clean worktree', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitignore'), '.env\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'ignore'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'ignore', FAKE_GIT_FILE: join(w.path, '.env') } })
+  assertKept(r, w.path, 'ignored files'); assert.equal(readFileSync(join(w.path, '.env'), 'utf8'), 'secret\n')
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+})
+test('a commit made after the checks keeps a clean worktree (head moved)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'commit', FAKE_GIT_FILE: w.path } })
+  assertKept(r, w.path, 'head moved'); assert.ok(existsSync(w.path))
+})
+test('a commit made after the archive keeps a dirty worktree and its patch (head moved)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'commit', FAKE_GIT_FILE: w.path } })
+  assertKept(r, w.path, 'head moved'); assert.ok(existsSync(w.path)); assert.equal(archived(t).length, 1)
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+})
+test('a worktree path with a newline is removed whole', () => {
+  const t = build()
+  const w = t.doneWt('wf_a\nb', { branch: '' })
+  assert.ok(existsSync(w.path))
+  const r = sweep(t)
+  assert.ok(!existsSync(w.path), r.out)
+  assert.ok(hasLine(r, /^REMOVED .*wf_a b$/), r.out)
+})
+test('a changed file with a filter attribute prints KEPT converted files', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitattributes'), '*.dat filter=lfs\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'attr'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'work'), 'edited\n'); writeFileSync(join(w.path, 'x.dat'), 'dat'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('an untracked UTF-16 file with working-tree-encoding prints KEPT converted files', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitattributes'), '*.u16 working-tree-encoding=UTF-16\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'attr'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'n.u16'), Buffer.from('﻿hello\n', 'utf16le')); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('a failed check-attr read prints KEPT converted files and keeps the worktree', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'n.txt'), 'x\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'attrfail' } })
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('a failed ls-files -v read prints KEPT hidden changes and the skip-worktree edit stays on disk', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(w.path, 'update-index', '--skip-worktree', 'work'); writeFileSync(join(w.path, 'work'), 'hidden edit\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'lsvfail' } })
+  keptAndThere(t, r, w, 'hidden changes'); assert.equal(archived(t).length, 0)
+  assert.equal(readFileSync(join(w.path, 'work'), 'utf8'), 'hidden edit\n')
+})
+test('an untracked file with the legacy crlf=input attribute prints KEPT converted files', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitattributes'), '*.txt crlf=input\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'attr'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'mixed.txt'), 'one\r\ntwo\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('a branch whose tip is the default head prints KEPT default head', () => {
+  const t = build(); const s = sibling(t)
+  must(t.repo, 'branch', 'fresh-from-main', 'main'); t.known(t.mainSha, { name: 'fresh-from-main', compare: 'identical' })
+  const r = sweep(t)
+  assertKept(r, 'branch fresh-from-main', 'default head'); assert.ok(branches(t).includes('fresh-from-main')); assertSibling(t, r, s)
+})
+test('a branch with a done tip whose old reflog holds an unpushed commit prints KEPT unpushed reflog commits', () => {
+  const t = build(); const s = sibling(t)
+  const lost = commitOn(t, t.baseSha, 'lost')
+  must(t.repo, 'branch', 'amended', lost)
+  const tip = commitOn(t, t.baseSha, 'amended-tip')
+  must(t.repo, 'update-ref', '-m', 'amend', 'refs/heads/amended', tip)
+  must(t.repo, 'push', '-q', 'origin', 'amended')
+  t.known(tip, { name: 'amended', compare: 'behind' })
+  const r = sweep(t)
+  assertKept(r, 'branch amended', 'unpushed reflog commits'); assert.ok(branches(t).includes('amended')); assertSibling(t, r, s)
+})
+test('a done branch whose remote branch was deleted and pruned is removed', () => {
+  const t = build(); const s = sibling(t)
+  branch(t, 'pruned-b', { compare: 'diverged', pulls: MERGED })
+  must(t.repo, 'push', '-q', 'origin', '--delete', 'pruned-b'); must(t.repo, 'fetch', '-q', '--prune', 'origin')
+  assert.equal(git(t.repo, ['show-ref', '--quiet', 'refs/remotes/origin/pruned-b']).status, 1)
+  const r = sweep(t)
+  assertRemoved(r, 'branch pruned-b'); assert.ok(!branches(t).includes('pruned-b')); assertSibling(t, r, s)
+})
+test('a relative folder prints KEPT . not an absolute path and removes nothing', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const r = run(t, ['sweep', 'o/r', '.'], { cwd: t.repo })
+  assert.equal(r.status, 0)
+  assert.ok(hasLine(r, /^KEPT \. not an absolute path$/), r.out)
+  assert.ok(existsSync(w.path)); assert.ok(!hasLine(r, /^REMOVED/))
+  assert.ok(!existsSync(t.log) || readFileSync(t.log, 'utf8') === '')
+})
+
+// ---- open PRs ----
+test('an open PR for a worktree prints KEPT open PR', () => {
+  const t = build(); const s = sibling(t); const w = t.wt('wf_x-1')
+  t.known(w.sha, { pulls: OPEN, name: w.branch })
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'open PR'); assertSibling(t, r, s)
+})
+test('an aged worktree on the default branch with an open PR to another base prints KEPT open PR', () => {
+  const t = build(); const s = sibling(t)
+  const w = t.wt('wf_x-1', { commit: false })
+  t.known(w.sha, { compare: 'identical', name: w.branch, open: [{ number: 5 }] })
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'open PR'); assertSibling(t, r, s)
+})
+test('the same case with no upstream and a differing local name is found only by the search: open PR', () => {
+  const t = build(); const s = sibling(t)
+  const w = t.wt('wf_x-1', { commit: false })
+  t.known(w.sha, { compare: 'identical', name: w.branch, search: [{ number: 5 }] })
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'open PR'); assertSibling(t, r, s)
+  assert.ok(readFileSync(t.log, 'utf8').includes('search/issues'))
+})
+test('an open PR on page 2 of commits pulls prints KEPT open PR', () => {
+  const t = build(); const s = sibling(t); const w = t.wt('wf_x-1')
+  t.known(w.sha, { pulls: MERGED, pulls2: OPEN, name: w.branch })
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'open PR'); assertSibling(t, r, s)
+})
+test('a branch with no worktree and one open PR prints KEPT open PR', () => {
+  const t = build(); const s = sibling(t)
+  branch(t, 'done-b', { compare: 'behind' })
+  branch(t, 'open-b', { pulls: OPEN })
+  const r = sweep(t)
+  assertKept(r, 'branch open-b', 'open PR'); assert.ok(branches(t).includes('open-b'))
+  assertRemoved(r, 'branch done-b'); assertSibling(t, r, s)
+})
+test('a branch whose upstream remote has owner bob is looked up with head=bob:<branch>', () => {
+  const t = build(); const s = sibling(t)
+  must(t.repo, 'remote', 'add', 'bob', 'https://github.com/bob/r.git')
+  const sha = commitOn(t, t.baseSha, 'bobwork'); must(t.repo, 'branch', 'bob-b', sha)
+  must(t.repo, 'config', 'branch.bob-b.remote', 'bob'); must(t.repo, 'config', 'branch.bob-b.merge', 'refs/heads/bob-b')
+  t.known(sha, { compare: 'behind', name: 'bob-b', owner: 'bob' })
+  writeFileSync(t.log, '')
+  const r = sweep(t)
+  const log = readFileSync(t.log, 'utf8')
+  assert.ok(log.includes('head=bob:bob-b'), log)
+  assert.ok(!log.includes('head=o:bob-b'), log)
+  assert.ok(!hasLine(r, /KEPT branch bob-b .*cannot read/), r.out)
+  void s
+})
+test('a branch with an upstream on origin is looked up with head=o:<branch> (the o case of bob)', () => {
+  const t = build()
+  branch(t, 'own-b', { compare: 'behind' })
+  const r = sweep(t)
+  const log = readFileSync(t.log, 'utf8')
+  assert.ok(log.includes('head=o:own-b')); assert.ok(!log.includes('head=bob:'))
+  assertRemoved(r, 'branch own-b')
+})
+
+// ---- archive ----
+test('sweep archives a dirty wf_ worktree older than 7 days: ARCHIVED, then the patch restores every change', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t)
+  const line = r.lines.find(l => l.startsWith('ARCHIVED '))
+  assert.ok(line, r.out)
+  const patch = line.slice('ARCHIVED '.length)
+  assert.ok(patch.startsWith(join(t.home, 'archive/o-r') + '/'), patch)
+  assert.equal(statSync(patch).mode & 0o777, 0o600)
+  assert.ok(readFileSync(patch, 'utf8').includes('UNIQUE-MARKER-123'))
+  assertRemoved(r, w.path); assert.ok(!existsSync(w.path))
+  assert.ok(r.lines.indexOf(line) < r.lines.findIndex(l => l.startsWith(`REMOVED ${w.path}`)))
+  const chk = join(t.dir, 'chk')
+  must(t.repo, 'worktree', 'add', '-q', '--detach', chk, w.sha)
+  must(chk, 'apply', patch)
+  assert.equal(readFileSync(join(chk, 'work'), 'utf8'), 'modified\n')
+  assert.equal(readFileSync(join(chk, 'new.txt'), 'utf8'), 'UNIQUE-MARKER-123\n')
+  assert.deepEqual([...readFileSync(join(chk, 'bin.dat'))], [0, 1, 2, 255, 0, 254, 7])
+})
+test('sweep archives a dirty agent- worktree on the default-branch head the same way: ARCHIVED', () => {
+  const t = build()
+  const w = t.wt('agent-abc', { branch: null, commit: false })
+  t.known(w.sha, { compare: 'identical' })
+  writeFileSync(join(w.path, 'a.txt'), 'modified\n'); writeFileSync(join(w.path, 'new.txt'), 'UNIQUE-MARKER-123\n')
+  writeFileSync(join(w.path, 'bin.dat'), Buffer.from([0, 1, 2, 255, 0, 254, 7])); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  const line = r.lines.find(l => l.startsWith('ARCHIVED '))
+  assert.ok(line, r.out)
+  const patch = line.slice('ARCHIVED '.length)
+  assert.equal(statSync(patch).mode & 0o777, 0o600)
+  assert.ok(readFileSync(patch, 'utf8').includes('UNIQUE-MARKER-123'))
+  assertRemoved(r, w.path); assert.ok(!existsSync(w.path))
+  const chk = join(t.dir, 'chk')
+  must(t.repo, 'worktree', 'add', '-q', '--detach', chk, w.sha)
+  must(chk, 'apply', patch)
+  assert.equal(readFileSync(join(chk, 'a.txt'), 'utf8'), 'modified\n')
+  assert.equal(readFileSync(join(chk, 'new.txt'), 'utf8'), 'UNIQUE-MARKER-123\n')
+  assert.deepEqual([...readFileSync(join(chk, 'bin.dat'))], [0, 1, 2, 255, 0, 254, 7])
+})
+test('an archive path that is a file prints KEPT cannot archive and the worktree stays', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  writeFileSync(join(t.home, 'archive'), 'not a folder')
+  const r = sweep(t)
+  assertKept(r, w.path, 'cannot archive'); assert.ok(existsSync(w.path)); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/))
+  assert.equal(readFileSync(join(w.path, 'new.txt'), 'utf8'), 'UNIQUE-MARKER-123\n')
+})
+test('a patch that fails the read-back (a fake git apply --check) prints KEPT cannot archive', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'applyfail' } })
+  assertKept(r, w.path, 'cannot archive'); assert.ok(existsSync(w.path)); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/))
+  assert.equal(archived(t).length, 0)
+})
+test('an edit during the read-back prints KEPT changed during archive and the worktree and the patch stay', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onapply', FAKE_GIT_ACTION: 'edit', FAKE_GIT_FILE: join(w.path, 'work') } })
+  assertKept(r, w.path, 'changed during archive'); assert.ok(existsSync(w.path)); assert.equal(archived(t).length, 1)
+  assert.ok(readFileSync(join(w.path, 'work'), 'utf8').includes('more'))
+  assert.ok(!hasLine(r, /^REMOVED/))
+})
+test('an edit after the first write-tree and before the patch, with the status still M, prints KEPT changed during archive', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onpatch', FAKE_GIT_ACTION: 'edit', FAKE_GIT_FILE: join(w.path, 'work') } })
+  assertKept(r, w.path, 'changed during archive'); assert.ok(existsSync(w.path)); assert.equal(archived(t).length, 1)
+  assert.match(must(w.path, 'status', '--porcelain', '--', 'work'), /^ ?M/)
+})
+test('an ignored file made during the archive prints KEPT ignored files', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitignore'), '.env\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'ignore'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onapply', FAKE_GIT_ACTION: 'ignore', FAKE_GIT_FILE: join(w.path, '.env') } })
+  assertKept(r, w.path, 'ignored files'); assert.ok(existsSync(join(w.path, '.env'))); assert.ok(!hasLine(r, /^REMOVED/))
+})
+test('a folder that becomes a repo during the archive prints KEPT nested repo', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  mkdirSync(join(w.path, 'later')); writeFileSync(join(w.path, 'later/f'), 'f'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onapply', FAKE_GIT_ACTION: 'repo', FAKE_GIT_FILE: join(w.path, 'later') } })
+  assertKept(r, w.path, 'nested repo'); assert.ok(existsSync(join(w.path, 'later/.git'))); assert.ok(!hasLine(r, /^REMOVED/))
+})
+test('a second archive of the same name gets the -2 suffix and the first patch is unchanged (suffix)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r1 = sweep(t)
+  const first = r1.lines.find(l => l.startsWith('ARCHIVED ')).slice(9)
+  const before = readFileSync(first)
+  const u = t.doneWt('wf_x-1', { branch: 'worktree-wf_x-2' }); dirty(u)
+  const r2 = sweep(t)
+  const second = r2.lines.find(l => l.startsWith('ARCHIVED ')).slice(9)
+  assert.equal(second, first.replace(/\.patch$/, '-2.patch'))
+  assert.ok(readFileSync(first).equals(before))
+  assert.equal(archived(t).length, 2)
+})
+test('a staged deletion with an untracked replacement and a newline in the name prints KEPT staged changes', () => {
+  const t = build(); const n = 'we\nird'
+  writeFileSync(join(t.repo, n), 'x\n'); must(t.repo, 'add', '-A'); must(t.repo, 'commit', '-qm', 'odd'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1')
+  must(w.path, 'rm', '-q', '--', n); writeFileSync(join(w.path, n), 'again\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  assert.equal(readFileSync(join(w.path, n), 'utf8'), 'again\n'); assertKept(r, w.path, 'staged changes'); assert.equal(archived(t).length, 0); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/), r.out)
+})
+test('an aged dirty worktree with a staged then edited file prints KEPT staged changes and gets no patch', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  writeFileSync(join(w.path, 'work'), 'staged\n'); must(w.path, 'add', 'work'); writeFileSync(join(w.path, 'work'), 'edited again\n'); ageAll(w.path, 8 * DAY)
+  assert.equal(git(w.path, ['diff', '--cached', '--quiet', 'HEAD']).status, 1)
+  assert.equal(git(w.path, ['diff', '--quiet']).status, 1)
+  const r = sweep(t)
+  assertKept(r, w.path, 'staged changes'); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/)); assert.equal(archived(t).length, 0)
+  assert.equal(must(w.path, 'show', ':work'), 'staged'); assert.equal(readFileSync(join(w.path, 'work'), 'utf8'), 'edited again\n')
+})
+
+test('a staged deletion with an untracked replacement prints KEPT staged changes and gets no patch', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  must(w.path, 'rm', '-q', 'work'); writeFileSync(join(w.path, 'work'), 'again\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  assertKept(r, w.path, 'staged changes'); assert.ok(!hasLine(r, /^ARCHIVED|^REMOVED/)); assert.equal(archived(t).length, 0)
+  assert.equal(must(w.path, 'status', '--porcelain', '--', 'work'), 'D  work\n?? work')
+})
+test('an external diff driver that prints nothing does not make the patch empty (no-ext-diff)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { GIT_EXTERNAL_DIFF: 'true' } })
+  const line = r.lines.find(l => l.startsWith('ARCHIVED '))
+  assert.ok(line, r.out)
+  assert.ok(readFileSync(line.slice(9), 'utf8').includes('UNIQUE-MARKER-123'))
+  assertRemoved(r, w.path)
+})
+test('a patch that does not rebuild the snapshot prints KEPT cannot archive and the worktree stays', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'applynoop' } })
+  assertKept(r, w.path, 'cannot archive'); assert.ok(existsSync(w.path)); assert.ok(!hasLine(r, /^REMOVED/))
+  assert.equal(archived(t).length, 0)
+})
+test('a reflog that cannot be read prints KEPT cannot read the reflog, for a worktree and for a branch', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); const b = 'done-b'
+  branch(t, b, { compare: 'behind' })
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'reflogfail' } })
+  assertKept(r, w.path, 'cannot read the reflog'); assert.ok(existsSync(w.path))
+  assertKept(r, `branch ${b}`, 'cannot read the reflog'); assert.ok(branches(t).includes(b))
+})
+
+// ---- local branches ----
+test('sweep removes a finished local branch', () => {
+  const t = build()
+  branch(t, 'done-b', { compare: 'behind' })
+  const r = sweep(t)
+  assertRemoved(r, 'branch done-b'); assert.ok(!branches(t).includes('done-b'))
+})
+test('a local branch with no PR is kept: pulls empty and compare diverged (no PR)', () => {
+  const t = build()
+  branch(t, 'done-b', { compare: 'behind' }); branch(t, 'lone-b', { compare: 'diverged' })
+  const r = sweep(t)
+  assertKept(r, 'branch lone-b', 'no PR'); assert.ok(branches(t).includes('lone-b')); assertRemoved(r, 'branch done-b')
+})
+test('a local origin/main that holds the tip does not make a branch done when compare answers diverged (no PR)', () => {
+  const t = build()
+  branch(t, 'done-b', { compare: 'behind' })
+  const sha = branch(t, 'lone-b', { compare: 'diverged' })
+  must(t.repo, 'update-ref', 'refs/remotes/origin/main', commitOn(t, sha, 'child of the tip'))
+  assert.equal(git(t.repo, ['merge-base', '--is-ancestor', sha, 'origin/main']).status, 0)
+  const r = sweep(t)
+  assertKept(r, 'branch lone-b', 'no PR'); assert.ok(branches(t).includes('lone-b')); assertRemoved(r, 'branch done-b')
+})
+test('a closed PR list whose head sha is another commit keeps the branch (no PR, closed)', () => {
+  const t = build()
+  branch(t, 'done-b', { compare: 'behind' })
+  branch(t, 'lone-b', { compare: 'diverged', closed: [{ head: { sha: 'f'.repeat(40) } }] })
+  const r = sweep(t)
+  assertKept(r, 'branch lone-b', 'no PR'); assert.ok(branches(t).includes('lone-b')); assertRemoved(r, 'branch done-b')
+})
+test('a closed, unmerged PR with the tip as head sha removes the branch (closed)', () => {
+  const t = build()
+  const sha = commitOn(t, t.baseSha, 'closed-work')
+  must(t.repo, 'branch', 'closed-b', sha); must(t.repo, 'push', '-q', '-u', 'origin', 'closed-b')
+  t.known(sha, { compare: 'diverged', name: 'closed-b', closed: [{ head: { sha } }], pulls: [] })
+  const r = sweep(t)
+  assertRemoved(r, 'branch closed-b'); assert.ok(!branches(t).includes('closed-b'))
+})
+test('a branch checked out in a kept worktree prints KEPT checked out', () => {
+  const t = build(); const s = sibling(t)
+  const w = t.doneWt('wf_x-1')
+  writeFileSync(join(w.path, 'work'), 'edited\n'); ageAll(w.path, 3 * DAY)
+  const r = sweep(t)
+  assertKept(r, w.path, 'uncommitted changes'); assertKept(r, `branch ${w.branch}`, 'checked out')
+  assert.ok(branches(t).includes(w.branch)); assertSibling(t, r, s)
+})
+test('a branch whose upstream name differs from its local name is looked up by the upstream name', () => {
+  const t = build()
+  const sha = commitOn(t, t.baseSha, 'renamed')
+  must(t.repo, 'push', '-q', 'origin', `${sha}:refs/heads/remote-name`)
+  must(t.repo, 'branch', 'local-name', sha)
+  must(t.repo, 'config', 'branch.local-name.remote', 'origin'); must(t.repo, 'config', 'branch.local-name.merge', 'refs/heads/remote-name')
+  t.known(sha, { compare: 'diverged', name: 'remote-name', closed: [{ head: { sha } }] })
+  const r = sweep(t)
+  const log = readFileSync(t.log, 'utf8')
+  assert.ok(log.includes('head=o:remote-name'), log); assert.ok(!log.includes('head=o:local-name'), log)
+  assertRemoved(r, 'branch local-name')
+})
+
+// ---- which worktrees, which checkout ----
+test('an aged, merged session-x worktree stays while a wf_ worktree is removed (session-x)', () => {
+  const t = build()
+  const a = t.doneWt('wf_a-1'); const x = t.doneWt('session-x', { branch: 'x-branch' })
+  const r = sweep(t)
+  assertRemoved(r, a.path)
+  assert.ok(existsSync(x.path)); assert.ok(worktreeList(t).includes('session-x'))
+  assert.ok(!r.out.includes('session-x'), r.out)
+  assert.ok(branches(t).includes('x-branch'))
+})
+test('a sweep started inside a session-s worktree with its absolute path cleans the main checkout and prints no line for session-s', () => {
+  const t = build()
+  const a = t.doneWt('wf_a-1')
+  const sess = join(t.repo, '.claude/worktrees/session-s')
+  must(t.repo, 'worktree', 'add', '-q', '-b', 'sess-branch', sess)
+  const r = run(t, ['sweep', 'o/r', sess], { cwd: sess })
+  assert.equal(r.status, 0)
+  assertRemoved(r, a.path)
+  assert.ok(!r.out.includes('session-s'), r.out)
+  assert.ok(existsSync(sess))
+})
+test('a folder that is not a checkout of the repo prints KEPT not a checkout of o/r', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  for (const [repo, folder] of [['p/r', t.repo], ['o/r', t.dir]]) {
+    const r = sweep(t, { repo, folder })
+    assert.equal(r.status, 0)
+    assert.ok(hasLine(r, new RegExp(`^KEPT ${esc(folder)} not a checkout of ${esc(repo)}$`)), r.out)
+    assert.ok(!hasLine(r, /^REMOVED/)); assert.ok(existsSync(w.path))
+  }
+  assert.ok(!existsSync(t.log) || readFileSync(t.log, 'utf8') === '')
+})
+
+// ---- remote branches, dry run ----
+test('sweep prints a REMOTE line for a remote branch of a merged PR and deletes no remote branch', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1')
+  const r = sweep(t)
+  assertRemoved(r, w.path)
+  assert.ok(hasLine(r, /^REMOTE origin\/worktree-wf_x-1 /), r.out)
+  assert.match(must(t.repo, 'ls-remote', '--heads', 'origin', 'worktree-wf_x-1'), /worktree-wf_x-1/)
+  assert.ok(!hasLine(r, /^REMOTE origin\/main/))
+})
+test('--dry-run prints the same lines as a real run and changes nothing (dry-run)', () => {
+  const t = build()
+  const done = t.doneWt('wf_x-1'); const dirtyW = t.doneWt('wf_y-1'); dirty(dirtyW)
+  branch(t, 'done-b', { compare: 'behind' })
+  const snap = () => [worktreeList(t), must(t.repo, 'branch'), JSON.stringify(archived(t)), JSON.stringify(readdirSync(t.home))].join('\n--\n')
+  const before = snap()
+  const dry = sweep(t, { args: ['--dry-run'] })
+  assert.equal(snap(), before)
+  const logDry = readFileSync(t.log, 'utf8').trim().split('\n')
+  assert.ok(logDry.length > 0 && logDry.every(l => l.startsWith('GET ')), logDry.join('\n'))
+  assert.ok(existsSync(done.path) && existsSync(dirtyW.path))
+  writeFileSync(t.log, '')
+  const real = sweep(t)
+  assert.ok(dry.lines.some(l => /^ARCHIVED .* \(dry run: not written\)$/.test(l)), dry.out)
+  assert.deepEqual(dry.lines.map(l => l.replace(/ \(dry run: not written\)$/, '')), real.lines)
+  assert.ok(real.lines.some(l => l.startsWith('ARCHIVED ')) && real.lines.some(l => l.startsWith('REMOTE ')) && real.lines.some(l => l.startsWith('REMOVED branch done-b')))
+  const logReal = readFileSync(t.log, 'utf8').trim().split('\n')
+  assert.ok(logReal.length > 0 && logReal.every(l => l.startsWith('GET ')), logReal.join('\n'))
+  assert.ok(!existsSync(done.path) && !existsSync(dirtyW.path))
+})
+
+// ---- a real checkout whose GitHub reads all fail ----
+// A gh in front of fake-gh that fails the calls whose arguments hold a pattern.
+const failCall = (t, pattern, text) => {
+  renameSync(join(t.bin, 'gh'), join(t.bin, 'gh-fake'))
+  writeFileSync(join(t.bin, 'gh'), `#!/bin/bash\ncase "$*" in *${JSON.stringify(pattern)}*) echo ${JSON.stringify(text)} >&2; exit 1 ;; esac\nexec "$(dirname "$0")/gh-fake" "$@"\n`)
+  chmodSync(join(t.bin, 'gh'), 0o755)
+}
+const failingGh = (t, text) => {
+  const log2 = `'${join(t.dir, 'ghlog2').replace(/'/g, `'\\''`)}'`
+  writeFileSync(join(t.bin, 'gh'), `#!/bin/bash\necho "gh $*" >> ${log2}\necho ${JSON.stringify(text)} >&2\nexit 1\n`); chmodSync(join(t.bin, 'gh'), 0o755)
+}
+for (const [label, text] of [['a network error', 'error connecting to api.github.com'], ['a 422 with No commit found for SHA', null]]) {
+  test(`when every GitHub read fails with ${label}, the sweep removes nothing, exits 0 and sends no write call`, () => {
+    const t = build(); const w = t.wt('wf_x-1')
+    failingGh(t, text ?? `No commit found for SHA: ${w.sha} (HTTP 422)`)
+    const r = sweep(t)
+    assert.equal(r.status, 0)
+    assert.ok(!r.out.includes('not a checkout'))
+    assert.ok(!hasLine(r, /^REMOVED|^ARCHIVED/))
+    assert.ok(hasLine(r, /^KEPT .*cannot read/), r.out)
+    assert.ok(existsSync(w.path)); assert.ok(branches(t).includes(w.branch))
+    assert.match(must(t.repo, 'ls-remote', '--heads', 'origin', w.branch), new RegExp(w.branch))
+    assert.equal(readdirSync(t.home).length, 0)
+    const log = readFileSync(join(t.dir, 'ghlog2'), 'utf8')
+    assert.ok(log.trim().split('\n').every(l => l.startsWith('gh api ')))
+    assert.doesNotMatch(log, /--method [^G]|-X [^G]|--field|--raw-field|--input| -f | -F /)
+  })
+}
