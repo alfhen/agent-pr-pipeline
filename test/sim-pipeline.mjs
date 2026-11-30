@@ -70,7 +70,10 @@ const realScope = changed => {
   return { exitCode: r.status, output: r.stdout + r.stderr }
 }
 let cleanupMode = 'ok'
-const cleanupAnswer = label => label.endsWith('init') ? (cleanupMode === 'initdown' ? null : cleanupMode === 'initfail' ? { exitCode: 1, output: 'cleanup: boom' } : { exitCode: 0, output: cleanupMode === 'refused' ? 'KEPT /x refused: shared temp folder' : 'MARKED /x' })
+let sweepMode = 'ok'
+const SWEEP_LINES = ['REMOVED /abs/co/.claude/worktrees/wf_a-1', 'KEPT /abs/co/.claude/worktrees/wf_b-1 open PR']
+const cleanupAnswer = label => label.endsWith('sweep') ? (sweepMode === 'down' ? null : sweepMode === 'fail' ? { exitCode: 1, output: 'cleanup: boom' } : { exitCode: 0, output: SWEEP_LINES.join('\n') })
+  : label.endsWith('init') ? (cleanupMode === 'initdown' ? null : cleanupMode === 'initfail' ? { exitCode: 1, output: 'cleanup: boom' } : { exitCode: 0, output: cleanupMode === 'refused' ? 'KEPT /x refused: shared temp folder' : 'MARKED /x' })
   : cleanupMode === 'down' ? null : cleanupMode === 'fail' ? { exitCode: 1, output: 'cleanup: boom' }
   : { exitCode: 0, output: /(clones|all)$/.test(label) ? 'REMOVED /x/test-1' : '' }
 // What the fake pipeline-io answers for gate-files.sh --ci-checks.
@@ -7862,4 +7865,107 @@ await check('two answer items of quick fixes with the same touched file both run
     const plain = await simulate({ ...quickBase, prs: [aqItem('Q1', 1), aqItem('Q2', 2)].map(it => ({ ...it, answer: undefined })) })
     assert.equal(plain.Q2.reason, 'quick fix: touches overlap with Q1 (src/aq.js); run it in a later wave')
   } finally { delete briefs.Q1; delete briefs.Q2 }
+})
+
+// WS: the wave start runs the sweep once, before any agent builds or changes a branch.
+const wsArgs = { ...base, checkout: '/abs/co' }
+const isSweep = c => c.prompt.includes('cleanup.sh sweep')
+const BUILD_LABEL = /^(implement|fix|docs|landfix|botanswer):/
+const wsRun = async (args, sweep = 'ok') => {
+  sweepMode = sweep
+  try { await simulate(args) } finally { sweepMode = 'ok' }
+  return { sweeps: cleanupCalls.filter(isSweep), result: lastResult, timeline: [...timeline], logs: [...logs] }
+}
+const wsBefore = (tl, label) => {
+  const at = tl.indexOf(label)
+  const first = tl.findIndex(l => BUILD_LABEL.test(l))
+  assert.ok(at >= 0, 'sweep label in timeline')
+  assert.ok(first < 0 || at < first, `sweep at ${at}, first build at ${first}`)
+}
+const wsPositive = await wsRun({ ...wsArgs, prs: only('C1', 'E1') })
+await check('a wave runs the sweep once before the first build', async () => {
+  const x = await wsRun(wsArgs)
+  assert.equal(x.sweeps.length, 1)
+  const first = x.timeline.findIndex(l => BUILD_LABEL.test(l))
+  assert.ok(first > 0, 'the default wave builds')
+  assert.ok(x.timeline.indexOf(x.sweeps[0].label) < first)
+  assert.match(x.sweeps[0].prompt, /cleanup\.sh sweep '?o\/r'? '\/abs\/co'/)
+  assert.doesNotMatch(x.sweeps[0].prompt, /cleanup\.sh sweep \S+ \.(\s|`|$)/)
+  assert.doesNotMatch(x.sweeps[0].prompt, /--dry-run/)
+  assert.deepEqual(x.result.sweep, SWEEP_LINES)
+})
+await check('a wave of two PRs makes exactly one sweep call', () => {
+  assert.equal(wsPositive.sweeps.length, 1)
+  assert.deepEqual(wsPositive.result.sweep, SWEEP_LINES)
+})
+await check('no checkout makes no sweep call, adds no warning and logs one line', async () => {
+  const args = { ...wsArgs, prs: only('C1', 'E1') }
+  delete args.checkout
+  assert.ok(!('checkout' in args))
+  const x = await wsRun(args)
+  assert.equal(x.sweeps.length, 0)
+  assert.ok(!x.result.warnings.some(w => /sweep|checkout/.test(w)))
+  assert.equal(x.logs.filter(l => /checkout/.test(l)).length, 1)
+  assert.ok(!('sweep' in x.result))
+})
+await check('a relative checkout makes no sweep call and logs one line', async () => {
+  for (const checkout of ['abs/co', '.']) {
+    assert.ok(!checkout.startsWith('/'))
+    const x = await wsRun({ ...wsArgs, checkout, prs: only('C1', 'E1') })
+    assert.equal(x.sweeps.length, 0, checkout)
+    assert.equal(x.logs.filter(l => /checkout/.test(l)).length, 1, checkout)
+    assert.equal(x.result.prs.find(p => p.id === 'C1').ready, true, checkout)
+    assert.deepEqual(x.result.prs.map(p => [p.id, p.ready]), wsPositive.result.prs.map(p => [p.id, p.ready]), checkout)
+  }
+})
+await check('sweep: false makes no sweep call', async () => {
+  const args = { ...wsArgs, sweep: false, prs: only('C1', 'E1') }
+  assert.equal(args.sweep, false)
+  const x = await wsRun(args)
+  assert.equal(x.sweeps.length, 0)
+  assert.equal(x.logs.filter(l => /sweep/.test(l)).length, 1)
+})
+await check('cleanup: false makes no sweep call', async () => {
+  const args = { ...wsArgs, cleanup: false, prs: only('C1', 'E1') }
+  assert.equal(args.cleanup, false)
+  const x = await wsRun(args)
+  assert.equal(x.sweeps.length, 0)
+  assert.equal(x.logs.filter(l => /cleanup/.test(l)).length, 1)
+})
+await check('sweep: "dry-run" adds --dry-run to the call', async () => {
+  const args = { ...wsArgs, sweep: 'dry-run', prs: only('C1', 'E1') }
+  assert.equal(args.sweep, 'dry-run')
+  const x = await wsRun(args)
+  assert.equal(x.sweeps.length, 1)
+  assert.match(x.sweeps[0].prompt, /cleanup\.sh sweep \S+ \S+ --dry-run/)
+  assert.doesNotMatch(wsPositive.sweeps[0].prompt, /--dry-run/)
+})
+await check('a sweep call that fails adds one warning and the wave goes on', async () => {
+  assert.ok(!wsPositive.result.warnings.some(w => /sweep/.test(w)))
+  for (const mode of ['fail', 'down']) {
+    const x = await wsRun({ ...wsArgs, prs: only('C1', 'E1') }, mode)
+    assert.equal(x.result.warnings.filter(w => /sweep/.test(w)).length, 1, mode)
+    assert.equal(x.result.prs.find(p => p.id === 'C1').ready, true, mode)
+    assert.deepEqual(x.result.prs.find(p => p.id === 'E1'), wsPositive.result.prs.find(p => p.id === 'E1'), mode)
+    assert.ok(x.timeline.includes('io:wave#cleanupall'), mode)
+    assert.ok(!('sweep' in x.result), mode)
+  }
+})
+await check('the sweep call exactly once in a resume, an answer run, a land fix, a skipImpl rerun and a quick fix', async () => {
+  const head = 'a'.repeat(40)
+  const kinds = {
+    twoPRs: { ...base, prs: only('C1', 'E1') },
+    resume: { ...base, prs: [{ ...C1PR, resume: { history: [] } }] },
+    answer: { ...base, botWaitMinutes: 0, prs: [{ id: 'AN', title: 't', branch: 'b-AN', prNumber: 8, headSha: head, answer: true }] },
+    landFix: { ...base, prs: kLandPr() },
+    skipImpl: { ...base, prs: [{ ...C1PR, skipImpl: true }] },
+    quick: { ...quickBase, prs: [{ id: 'QS', quick: { issue: 40 }, branch: 'fix/QS' }] },
+  }
+  TRIAGES.QS = TRIAGES.QS || triage('build', 'M', 'medium')
+  for (const [kind, args] of Object.entries(kinds)) {
+    const x = await wsRun({ ...args, checkout: '/abs/co' })
+    assert.equal(x.sweeps.length, 1, kind)
+    wsBefore(x.timeline, x.sweeps[0].label)
+    assert.deepEqual(x.result.sweep, SWEEP_LINES, kind)
+  }
 })

@@ -11,7 +11,7 @@ def badp($m): error("pipeline.json: routine." + $m);
 def int($lo; $hi): type == "number" and . == floor and . >= $lo and . <= $hi;
 def login: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]*(\\[bot\\])?\\z");
 def repo: type == "string" and test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\z");
-def refusedWave: ["repo", "tmp", "pluginRoot", "agentPrefix", "prs", "plan", "feedback", "feedbackRepo", "resumeFromRunId", "cleanup"];
+def refusedWave: ["repo", "tmp", "pluginRoot", "agentPrefix", "prs", "plan", "feedback", "feedbackRepo", "resumeFromRunId", "cleanup", "sweep", "checkout"];
 def allowedWave: ["goals", "checks", "e2ePattern", "e2eCommand", "relatedTests", "docs", "docsBuild", "bots", "botWaitMinutes", "architecture", "spec", "context", "skills", "steps", "qa", "maxRounds"];
 def opt($k; $d): if has($k) and .[$k] != null then .[$k] else $d end;
 def uniq: reduce .[] as $x ([]; if index([$x]) == null then . + [$x] else . end);
@@ -70,7 +70,7 @@ else
   | (.waveArgs | if type == "object" then . else bad("waveArgs must be an object") end) as $w
   | if ($w.goals | type) != "string" then bad("waveArgs.goals must be a string") else . end
   | if ($w.checks | type) != "array" or any($w.checks[]; type != "string") then bad("waveArgs.checks must be a list of strings") else . end
-  | (($w | keys) - (($w | keys) - ["repo", "tmp", "pluginRoot", "prs", "plan", "feedback", "feedbackRepo", "resumeFromRunId"]))[0] as $refused
+  | (($w | keys) - (($w | keys) - ["repo", "tmp", "pluginRoot", "prs", "plan", "feedback", "feedbackRepo", "resumeFromRunId", "cleanup", "sweep", "checkout"]))[0] as $refused
   | if $refused != null then bad("waveArgs." + $refused + " is not allowed") else . end
   | (.limits // {}) as $l
   | if ($l | type) != "object" then bad("limits must be an object") else . end

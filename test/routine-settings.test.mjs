@@ -54,13 +54,24 @@ test('no routine key prints null routine and exits 0', () => {
   assert.deepEqual(JSON.parse(r.stdout), { routine: null })
 })
 
-for (const key of ['repo', 'tmp', 'pluginRoot', 'agentPrefix', 'prs', 'plan', 'feedback', 'feedbackRepo', 'resumeFromRunId', 'cleanup']) {
+for (const key of ['repo', 'tmp', 'pluginRoot', 'agentPrefix', 'prs', 'plan', 'feedback', 'feedbackRepo', 'resumeFromRunId', 'cleanup', 'sweep', 'checkout']) {
   test(`refuses waveArgs.${key}`, () => {
     const routine = { ...minimal, waveArgs: { ...minimal.waveArgs, [key]: 'x' } }
     assert.ok(key in routine.waveArgs)
     const r = run(withRoutine(routine))
     assert.notEqual(r.status, 0)
     assert.match(r.stderr, new RegExp(`waveArgs.${key} is not allowed`))
+  })
+}
+
+// The routine.json form (0.7.0) has its own list in config.jq.
+for (const key of ['cleanup', 'sweep', 'checkout']) {
+  test(`refuses waveArgs.${key} in the routine.json form`, () => {
+    const input = { waveArgs: { goals: 'g', checks: [], [key]: 'x' } }
+    assert.ok(key in input.waveArgs)
+    const r = spawnSync('jq', ['-c', '-f', `${root}routine/config.jq`], { input: JSON.stringify(input), encoding: 'utf8' })
+    assert.notEqual(r.status, 0)
+    assert.match(r.stderr, new RegExp(`routine\\.json: waveArgs.${key} is not allowed`))
   })
 }
 

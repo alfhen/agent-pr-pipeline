@@ -59,6 +59,8 @@ flowchart TD
 
 One run starts at each installed minute (default 7). It takes the lock, resets the clone, asks `next` for work, and starts a session only when `next` names issues to triage.
 
+The routine works in its own clone. It does not sweep the maintainer's checkout: `sweep` and `checkout` are refused in `waveArgs`.
+
 ## Modes
 
 The file `mode` in the guard folder holds one word.
