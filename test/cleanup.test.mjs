@@ -225,7 +225,7 @@ test('the script never forces a worktree removal', () => {
   const src = readFileSync(join(root, 'scripts/cleanup.sh'), 'utf8')
   assert.match(src, /worktree remove/)
   // The one --force is the archive path of sweep, after the patch is read back and the fresh snapshot is compared.
-  const forced = src.split('\n').filter(l => /worktree remove[^\n]*(--force| -f\b)/.test(l))
+  const forced = src.split('\n').filter(l => /worktree remove[^\n]*(--force| -f+\b)/.test(l))
   assert.equal(forced.length, 1)
   const at = src.indexOf(forced[0])
   const fn = src.slice(src.indexOf('sweep_worktree() {'), src.indexOf('sweep_branch() {'))
@@ -238,7 +238,7 @@ test('the script never forces a worktree removal', () => {
   // The worktrees command has none.
   const worktrees = src.slice(src.indexOf('  worktrees)'), src.indexOf('  sweep)'))
   assert.match(worktrees, /worktree remove/)
-  assert.doesNotMatch(worktrees, /worktree remove[^\n]*(--force| -f\b)/)
+  assert.doesNotMatch(worktrees, /worktree remove[^\n]*(--force| -f+\b)/)
 })
 
 test('a usage error exits 2', () => {

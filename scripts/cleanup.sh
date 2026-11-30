@@ -12,8 +12,9 @@
 # worktree included). It prints REMOVED, KEPT <why>, ARCHIVED <patch> or REMOTE, reads GitHub only through gh-read.sh, makes no
 # write call, and deletes no remote branch. --dry-run prints the same lines and changes nothing.
 # --force is used only in the archive path of sweep: a dirty worktree whose head is done is removed after a patch of its changes is
-# written and read back, and after a fresh snapshot equals the first one. A small window remains between that snapshot and the
-# removal, in which an edit is lost. It is accepted: the worktree had no change for 7 days, and the window is one command long.
+# written and read back, and after a fresh snapshot equals the first one. A small window remains after that snapshot: it spans the checks
+# that follow (the temporary folder, nested repos, ignored files, submodule state, worktree refs and HEAD) up to the removal, and an edit
+# in it is lost. It is accepted: the worktree had no change for 7 days.
 MARK=.pipeline-tmp
 
 usage() { echo "usage: cleanup.sh init <tmp> | clones <tmp> <id>|--all [<keep-id>...] | worktrees <owner/repo> <path>... | sweep <owner/repo> <folder> [--dry-run]" >&2; exit 2; }
@@ -173,21 +174,27 @@ own_git_state() {
   done < <(git -C "$1" ls-files --stage -z 2>/dev/null)
   return 1
 }
-# wt_refs: 0 when the worktree has per-worktree refs (refs/worktree, refs/bisect). Removal deletes them, clean or dirty. for-each-ref
+# wt_refs: 0 when the worktree has per-worktree refs (refs/worktree, refs/bisect, refs/rewritten). Removal deletes them, clean or dirty. for-each-ref
 # also sees them with the reftable backend, which keeps them outside refs/; the find covers files the first read missed.
 wt_refs() {
   local g out
-  out=$(git -C "$1" for-each-ref --count=1 --format='%(refname)' refs/worktree refs/bisect 2>/dev/null) || return 0
+  out=$(git -C "$1" for-each-ref --count=1 --format='%(refname)' refs/worktree refs/bisect refs/rewritten 2>/dev/null) || return 0
   [ -z "$out" ] || return 0
   g=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
-  [ -z "$(find "$g/refs/worktree" "$g/refs/bisect" -type f -print -quit 2>/dev/null)" ] || return 0
+  [ -z "$(find "$g/refs/worktree" "$g/refs/bisect" "$g/refs/rewritten" -type f -print -quit 2>/dev/null)" ] || return 0
   return 1
 }
 # converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
 converted_files() {
-  local found
-  # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back.
-  case "$(git -C "$1" config --get core.autocrlf 2>/dev/null | tr 'A-Z' 'a-z')" in true|yes|on|1|input) return 0 ;; esac
+  local found ac
+  # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back. Git reads any
+  # non-zero number as true, so the typed lookup decides; a value it cannot read counts as set.
+  ac=$(git -C "$1" config --get core.autocrlf 2>/dev/null)
+  if [ -n "$ac" ]; then
+    [ "$(printf '%s' "$ac" | tr 'A-Z' 'a-z')" = input ] && return 0
+    ac=$(git -C "$1" config --type=bool --get core.autocrlf 2>/dev/null) || return 0
+    [ "$ac" = false ] || return 0
+  fi
   found=$({ git -C "$1" diff --name-only --no-renames -z HEAD; git -C "$1" ls-files -z --others --exclude-standard; } 2>/dev/null |
     git -C "$1" check-attr --stdin -z filter working-tree-encoding text eol ident 2>/dev/null |
     while IFS= read -r -d '' _f && IFS= read -r -d '' a && IFS= read -r -d '' v; do
@@ -288,20 +295,28 @@ sweep_worktree() {
   [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
   if [ -z "$st" ]; then
     if [ "$DRY" != 1 ]; then
+      # The GitHub reads above take time. A file or a commit made meanwhile would be lost by the removal, which git does not stop for an
+      # ignored file or an unchanged tree.
+      has_ignored "$p" && { keep "ignored files"; return 0; }
+      [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" = "$sha" ] || { keep "head moved"; return 0; }
       out=$(git -C "$MAIN" worktree remove "$p" 2>&1) || { keep "git worktree remove refused: $(echo "$out" | head -n 1)"; return 0; }
     fi
   else
     if [ "$DRY" = 1 ]; then
-      say "ARCHIVED $(arch_next "$p")"
+      say "ARCHIVED $(arch_next "$p") (dry run: not written)"
     else
       sweep_archive "$p" "$st" || { keep "$AR_WHY"; return 0; }
+      # An empty commit leaves the tree and status as they were, so the archive checks do not see it.
+      [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" = "$sha" ] || { keep "head moved (patch kept: $AR_PATH)"; return 0; }
       say "ARCHIVED $AR_PATH"
       out=$(git -C "$MAIN" worktree remove --force "$p" 2>&1) || { keep "git worktree remove refused: $(echo "$out" | head -n 1)"; return 0; }
     fi
   fi
   say "REMOVED $p"
-  GONE="$GONE"$'\n'"$p"
+  GONE+=("$p")
 }
+
+in_gone() { local g; for g in "${GONE[@]}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
 
 sweep_branch() {
   local b=$1 tip i p stamp now dtip shas out
@@ -310,7 +325,7 @@ sweep_branch() {
   i=0
   while [ "$i" -lt "${#WT_P[@]}" ]; do
     p=${WT_P[$i]}
-    if [ "${WT_BR[$i]}" = "$b" ] && ! printf '%s\n' "$GONE" | grep -qxF -- "$p"; then
+    if [ "${WT_BR[$i]}" = "$b" ] && ! in_gone "$p"; then
       # A branch of the maintainer's own checkout or a session worktree is none of the sweep's business, and no line names that folder.
       case "$p" in "$MAIN"/.claude/worktrees/wf_*|"$MAIN"/.claude/worktrees/agent-*) keep "checked out" ;; esac
       return 0
@@ -362,18 +377,19 @@ sweep_main() {
   [ -n "$FOLDER" ] || { not_checkout; return 0; }
   WT_P=(); WT_BR=(); WT_SHA=(); WT_LK=()
   i=-1
-  while IFS= read -r line; do
+  # -z keeps a newline in a path whole. An older git has no -z, so its lines are split the same way and a newline stays a limit.
+  while IFS= read -r -d '' line; do
     case "$line" in
       "worktree "*) i=$((i + 1)); WT_P[$i]=${line#worktree }; WT_BR[$i]=; WT_SHA[$i]=; WT_LK[$i]=0 ;;
       "HEAD "*) WT_SHA[$i]=${line#HEAD } ;;
       "branch refs/heads/"*) WT_BR[$i]=${line#branch refs/heads/} ;;
       locked*) WT_LK[$i]=1 ;;
     esac
-  done < <(git -C "$FOLDER" worktree list --porcelain 2>/dev/null)
+  done < <(git -C "$FOLDER" worktree list --porcelain -z 2>/dev/null || git -C "$FOLDER" worktree list --porcelain 2>/dev/null | tr '\n' '\0')
   [ "$i" -ge 0 ] || { not_checkout; return 0; }
   MAIN=${WT_P[0]}
   is_repo_url "$(git -C "$MAIN" config --get remote.origin.url 2>/dev/null)" "$R" || { not_checkout; return 0; }
-  ACACHE=; GONE=
+  ACACHE=; GONE=()
   export GIT_OPTIONAL_LOCKS=0
   ghr "repos/$R" --jq .default_branch && [ -n "$GH_OUT" ] || { say "KEPT $ARGF cannot read the default branch of $R: $(printf '%s' "$GH_ERR" | head -n 1 | cut -c1-120)"; return 0; }
   DEFAULT=$GH_OUT

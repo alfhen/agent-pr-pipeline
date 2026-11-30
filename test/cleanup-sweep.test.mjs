@@ -146,7 +146,8 @@ hook() {
   case "$FAKE_GIT_ACTION" in
     edit) echo more >> "$FAKE_GIT_FILE" ;;
     ignore) echo secret > "$FAKE_GIT_FILE" ;;
-    repo) ${REAL_GIT} init -q "$FAKE_GIT_FILE" ;;
+    repo) "$REAL_GIT" init -q "$FAKE_GIT_FILE" ;;
+    commit) "$REAL_GIT" -C "$FAKE_GIT_FILE" commit -q --allow-empty -m moved ;;
   esac
 }
 case "$FAKE_GIT_MODE" in
@@ -154,12 +155,13 @@ case "$FAKE_GIT_MODE" in
   onapply) if has " apply " && has "--check"; then fire && hook; fi ;;
   applynoop) if has " apply " && ! has "--check"; then exit 0; fi ;;
   reflogfail) if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
+  onrevlist) if has " rev-list "; then fire && hook; fi ;;
   onpatch) if has " diff " && has "--cached" && has "--binary"; then fire && hook; fi ;;
 esac
-exec ${REAL_GIT} "$@"
+exec "$REAL_GIT" "$@"
 `)
   chmodSync(join(d, 'git'), 0o755)
-  return { PATHPRE: d, FAKE_GIT_DONE: join(t.dir, 'fake-git-done') }
+  return { PATHPRE: d, REAL_GIT, FAKE_GIT_DONE: join(t.dir, 'fake-git-done') }
 }
 
 test('sweep removes a finished pipeline worktree and its branch', () => {
@@ -446,6 +448,57 @@ test('core.autocrlf=input with an untracked CRLF file prints KEPT converted file
   const r = sweep(t)
   keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
   assert.equal(readFileSync(join(w.path, 'crlf.txt'), 'utf8'), 'one\r\ntwo\r\n')
+})
+test('core.autocrlf=2 (true to git) with an untracked CRLF file prints KEPT converted files', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(t.repo, 'config', 'core.autocrlf', '2')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('core.autocrlf=false still archives an untracked file', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); must(t.repo, 'config', 'core.autocrlf', 'false')
+  writeFileSync(join(w.path, 'crlf.txt'), 'one\r\ntwo\r\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  assert.ok(hasLine(r, /^ARCHIVED /), r.out); assertRemoved(r, w.path)
+})
+test('a worktree with a refs/rewritten ref to a commit nothing else holds prints KEPT and keeps the commit', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1')
+  const c = commitOn(t, t.baseSha, 'only-rewritten')
+  must(w.path, 'update-ref', 'refs/rewritten/keep', c); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'submodules or worktree refs')
+  assert.equal(git(w.path, ['rev-parse', '--verify', 'refs/rewritten/keep']).status, 0)
+  assert.equal(git(t.repo, ['cat-file', '-e', c]).status, 0)
+})
+test('an ignored file made after the GitHub reads keeps a clean worktree', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitignore'), '.env\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'ignore'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'ignore', FAKE_GIT_FILE: join(w.path, '.env') } })
+  assertKept(r, w.path, 'ignored files'); assert.equal(readFileSync(join(w.path, '.env'), 'utf8'), 'secret\n')
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+})
+test('a commit made after the checks keeps a clean worktree (head moved)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'commit', FAKE_GIT_FILE: w.path } })
+  assertKept(r, w.path, 'head moved'); assert.ok(existsSync(w.path))
+})
+test('a commit made after the archive keeps a dirty worktree and its patch (head moved)', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'commit', FAKE_GIT_FILE: w.path } })
+  assertKept(r, w.path, 'head moved'); assert.ok(existsSync(w.path)); assert.equal(archived(t).length, 1)
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+})
+test('a worktree path with a newline is removed whole', () => {
+  const t = build()
+  const w = t.doneWt('wf_a\nb', { branch: '' })
+  assert.ok(existsSync(w.path))
+  const r = sweep(t)
+  assert.ok(!existsSync(w.path), r.out)
+  assert.ok(hasLine(r, /^REMOVED .*wf_a b$/), r.out)
 })
 test('a changed file with a filter attribute prints KEPT converted files', () => {
   const t = build()
@@ -796,7 +849,8 @@ test('--dry-run prints the same lines as a real run and changes nothing (dry-run
   assert.ok(existsSync(done.path) && existsSync(dirtyW.path))
   writeFileSync(t.log, '')
   const real = sweep(t)
-  assert.deepEqual(dry.lines, real.lines)
+  assert.ok(dry.lines.some(l => /^ARCHIVED .* \(dry run: not written\)$/.test(l)), dry.out)
+  assert.deepEqual(dry.lines.map(l => l.replace(/ \(dry run: not written\)$/, '')), real.lines)
   assert.ok(real.lines.some(l => l.startsWith('ARCHIVED ')) && real.lines.some(l => l.startsWith('REMOTE ')) && real.lines.some(l => l.startsWith('REMOVED branch done-b')))
   const logReal = readFileSync(t.log, 'utf8').trim().split('\n')
   assert.ok(logReal.length > 0 && logReal.every(l => l.startsWith('GET ')), logReal.join('\n'))
