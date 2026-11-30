@@ -161,10 +161,9 @@ dirty_submodule() {
   return 1
 }
 # own_git_state: 0 when the worktree holds what a patch cannot: submodule repos (they can hold commits that no remote has), in the git
-# folder or in place as a .git file or folder at a gitlink path (the rule of git's validate_no_submodules), or per-worktree refs.
-# Forced removal would delete them.
+# folder or in place as a .git file or folder at a gitlink path (the rule of git's validate_no_submodules). Forced removal would delete them.
 own_git_state() {
-  local g r rec s
+  local g rec s
   g=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
   [ -d "$g/modules" ] && return 0
   while IFS= read -r -d '' rec; do
@@ -172,9 +171,16 @@ own_git_state() {
     s=${rec#*$'\t'}
     { [ -e "$1/$s/.git" ] || [ -L "$1/$s/.git" ]; } && return 0
   done < <(git -C "$1" ls-files --stage -z 2>/dev/null)
-  for r in refs/worktree refs/bisect; do
-    [ -n "$(find "$g/$r" -type f -print -quit 2>/dev/null)" ] && return 0
-  done
+  return 1
+}
+# wt_refs: 0 when the worktree has per-worktree refs (refs/worktree, refs/bisect). Removal deletes them, clean or dirty. for-each-ref
+# also sees them with the reftable backend, which keeps them outside refs/; the find covers files the first read missed.
+wt_refs() {
+  local g out
+  out=$(git -C "$1" for-each-ref --count=1 --format='%(refname)' refs/worktree refs/bisect 2>/dev/null) || return 0
+  [ -z "$out" ] || return 0
+  g=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+  [ -z "$(find "$g/refs/worktree" "$g/refs/bisect" -type f -print -quit 2>/dev/null)" ] || return 0
   return 1
 }
 # converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
@@ -244,6 +250,7 @@ sweep_archive() {
   rm -rf "$t"
   if nested_repo "$p"; then AR_WHY="nested repo"; return 1; fi
   if has_ignored "$p"; then AR_WHY="ignored files"; return 1; fi
+  if own_git_state "$p" || wt_refs "$p"; then AR_WHY="submodules or worktree refs"; return 1; fi
   if [ -z "$tree3" ] || [ "$tree3" != "$tree1" ] || [ "$st2" != "$st" ]; then AR_WHY="changed during archive (patch kept: $f)"; return 1; fi
   AR_PATH=$f
 }
@@ -258,6 +265,7 @@ sweep_worktree() {
   [ -n "$sha" ] || { keep "no head commit"; return 0; }
   nested_repo "$p" && { keep "nested repo"; return 0; }
   has_ignored "$p" && { keep "ignored files"; return 0; }
+  wt_refs "$p" && { keep "submodules or worktree refs"; return 0; }
   # git status hides edits to assume-unchanged and skip-worktree files, so such a worktree would look clean.
   git -C "$p" ls-files -v 2>/dev/null | grep -q '^[a-zS] ' && { keep "hidden changes"; return 0; }
   if [ -n "$st" ]; then
