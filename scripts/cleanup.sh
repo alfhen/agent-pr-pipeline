@@ -192,7 +192,7 @@ wt_refs() {
 }
 # converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
 converted_files() {
-  local found ac rc
+  local found ac rc lst recs
   # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back. The exit status
   # of the raw lookup tells unset (1) from present, because a bare key prints nothing and exits 0. Git reads a present key that is not
   # input through the typed lookup, which must print false; any other result counts as set.
@@ -203,13 +203,22 @@ converted_files() {
     ac=$(git -C "$1" config --type=bool --get core.autocrlf 2>/dev/null) || return 0
     [ "$ac" = false ] || return 0
   fi
-  found=$({ git -C "$1" diff --name-only --no-renames -z HEAD; git -C "$1" ls-files -z --others --exclude-standard; } 2>/dev/null |
-    git -C "$1" check-attr --stdin -z filter working-tree-encoding text eol ident 2>/dev/null |
-    while IFS= read -r -d '' _f && IFS= read -r -d '' a && IFS= read -r -d '' v; do
-      if [ "$v" = unspecified ] || { [ "$v" = unset ] && [ "$a" = text ]; }; then continue; fi
+  # Each read goes to a file so that a failed read keeps the worktree: a pipe would hide the exit status and treat "no records" as "no conversion".
+  lst=$(mktemp) || return 0; recs=$(mktemp) || { rm -f "$lst"; return 0; }
+  if git -C "$1" diff --name-only --no-renames -z HEAD >"$lst" 2>/dev/null &&
+     git -C "$1" ls-files -z --others --exclude-standard >>"$lst" 2>/dev/null &&
+     git -C "$1" check-attr --stdin -z filter working-tree-encoding text eol crlf ident <"$lst" >"$recs" 2>/dev/null; then
+    # crlf is the legacy name of text and eol: crlf=input converts like eol=lf.
+    found=$(while IFS= read -r -d '' _f && IFS= read -r -d '' a && IFS= read -r -d '' v; do
+      if [ "$v" = unspecified ] || { [ "$v" = unset ] && { [ "$a" = text ] || [ "$a" = crlf ]; }; }; then continue; fi
       echo 1; break
-    done)
-  [ -n "$found" ]
+    done <"$recs")
+    rm -f "$lst" "$recs"
+    [ -n "$found" ]
+  else
+    rm -f "$lst" "$recs"
+    return 0
+  fi
 }
 # staged_changes: 0 when a file differs in the index from HEAD and from the working tree. The patch cannot hold such a file.
 staged_changes() {

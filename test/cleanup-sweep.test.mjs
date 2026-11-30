@@ -156,6 +156,7 @@ case "$FAKE_GIT_MODE" in
   onapply) if has " apply " && has "--check"; then fire && hook; fi ;;
   applynoop) if has " apply " && ! has "--check"; then exit 0; fi ;;
   lsfail) if has " ls-files " && has "--ignored"; then echo "fake git: ls-files failed" >&2; exit 1; fi ;;
+  attrfail) if has " check-attr "; then echo "fake git: check-attr failed" >&2; exit 1; fi ;;
   reflogfail) if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
   onrevlist) if has " rev-list "; then fire && hook; fi ;;
   onpatch) if has " diff " && has "--cached" && has "--binary"; then fire && hook; fi ;;
@@ -533,6 +534,19 @@ test('an untracked UTF-16 file with working-tree-encoding prints KEPT converted 
   const t = build()
   writeFileSync(join(t.repo, '.gitattributes'), '*.u16 working-tree-encoding=UTF-16\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'attr'); must(t.repo, 'push', '-q', 'origin', 'main')
   const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'n.u16'), Buffer.from('﻿hello\n', 'utf16le')); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('a failed check-attr read prints KEPT converted files and keeps the worktree', () => {
+  const t = build()
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'n.txt'), 'x\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'attrfail' } })
+  keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
+})
+test('an untracked file with the legacy crlf=input attribute prints KEPT converted files', () => {
+  const t = build()
+  writeFileSync(join(t.repo, '.gitattributes'), '*.txt crlf=input\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'attr'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'mixed.txt'), 'one\r\ntwo\n'); ageAll(w.path, 8 * DAY)
   const r = sweep(t)
   keptAndThere(t, r, w, 'converted files'); assert.equal(archived(t).length, 0)
 })
