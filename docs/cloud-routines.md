@@ -104,7 +104,7 @@ The settings are the `routine` block of `.github/pipeline.json` on the default b
 | `skipLabels` | Issues with one of these labels are not triaged. Default `review-minor`. `pipeline-routine` and `pipeline-ledger` are always added. |
 | `typeLabels` | Maps `bug`, `feat`, `docs`, `chore` and `test` to the repo's label names. Each default is the type name. A value must not be one of the pipeline's own labels, like `ready-to-build` or `building`. The check ignores letter case, so `Ready-To-Build` is refused too. Other values are kept as written. |
 | `feedbackRepo`, `collectFrom` | Where feedback is filed, and which other repos the collect routine reads. |
-| `waveArgs` | Fixed `run-wave` choices for unattended runs. `goals` and `checks` are required. `repo`, `tmp`, `pluginRoot`, `agentPrefix`, `prs`, `plan`, `feedback`, `feedbackRepo`, `resumeFromRunId` and `cleanup` are refused. |
+| `waveArgs` | Fixed `run-wave` choices for unattended runs. `goals` and `checks` are required. `repo`, `tmp`, `pluginRoot`, `agentPrefix`, `prs`, `plan`, `feedback`, `feedbackRepo`, `resumeFromRunId`, `cleanup`, `sweep` and `checkout` are refused. |
 | `limits` | Daily and per-run limits, below. |
 
 The top-level key `reviewOnRequest` (default `false`) is not part of the `routine` block. When it is `true`, `land-wave.sh` acts as if `--review` was passed, for a repo whose review bot reviews only on request. The land step reads it from the default branch.

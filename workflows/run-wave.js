@@ -2406,6 +2406,29 @@ if (cleanupReady) {
   if (!marked.some(l => l.startsWith('MARKED'))) { clonesOn = false; log(`clones cleanup is off for this run: ${marked.join(' ')}`) }
 } else if (CLEANUP) log('cleanup skipped: pluginRoot missing')
 const warnings = []
+// Lines of the one sweep call; stays null when the sweep did not run or failed.
+let sweepLines = null
+// Runs once per wave, before any agent builds or changes a branch. A failure only warns: leftovers never stop a wave.
+async function sweepStart() {
+  const skip = why => log(`sweep skipped: ${why}`)
+  if (A.sweep === false) return skip('sweep is false')
+  // A mistyped value must not turn a wanted dry run into a real sweep.
+  if (A.sweep !== undefined && A.sweep !== true && A.sweep !== 'dry-run') return skip(`sweep value ${JSON.stringify(A.sweep)} is not false or "dry-run"`)
+  if (!CLEANUP) return skip('cleanup is false')
+  if (!PLUGIN_ROOT) return skip('pluginRoot missing')
+  if (!A.checkout) return skip('no checkout argument')
+  // A pipeline-io agent has no defined folder, so a relative checkout would name the wrong repo.
+  if (typeof A.checkout !== 'string' || !A.checkout.startsWith('/')) return skip('checkout is not an absolute path')
+  try {
+    const io = await ioCall(null, 'io:wave#cleanupsweep', 'cleanup.sh', cleanupArgs('sweep', shq(REPO), shq(A.checkout), ...(A.sweep === 'dry-run' ? ['--dry-run'] : [])), { phase: 'Cleanup' })
+    const lines = io ? String(io.output).split('\n').map(l => l.trim()).filter(Boolean) : []
+    if (!io) warnings.push('sweep failed: pipeline-io did not answer')
+    else if (io.exitCode !== 0) warnings.push(`sweep failed (exit ${io.exitCode}): ${lines.join(' ')}`)
+    else sweepLines = lines
+  } catch (e) {
+    warnings.push(`sweep failed: ${e && e.message}`)
+  }
+}
 // Only warns: the wave never stops for an old plugin, and nothing is installed.
 async function checkVersion() {
   if (!PLUGIN_ROOT) return ['version check could not run: pluginRoot missing']
@@ -2469,6 +2492,7 @@ async function checkRoles() {
 const finish = async result => {
   result.warnings = warnings
   result.agentCounts = { ...agentCounts }
+  if (sweepLines) result.sweep = sweepLines
   if (clonesOn) result.cleanup = await cleanupRun(null, cleanupArgs('clones', shq(TMP), '--all', ...keepOpen.map(shq)), 'all')
   return result
 }
@@ -2499,6 +2523,7 @@ if (needsGoals) {
     return finish({ prs: refusals, ...(await evaluateWave(refusals)) })
   }
 }
+await sweepStart()
 // Every quick PR is set up before any is built, so two that touch one file can be told apart: the later one waits for a later wave.
 const setupOf = {}
 await parallel(A.prs.filter(pr => pr.quick).map(pr => async () => { setupOf[pr.id] = await quickSetup(pr) }))
