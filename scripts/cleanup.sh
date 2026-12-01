@@ -22,7 +22,14 @@
 MARK=.pipeline-tmp
 
 usage() { echo "usage: cleanup.sh init <tmp> | clones <tmp> <id>|--all [<keep-id>...] | worktrees <owner/repo> <path>... | sweep <owner/repo> <folder> [--dry-run]" >&2; exit 2; }
-canon() { (cd "$1" 2>/dev/null && pwd -P); }
+# canon fails for a path that ends in a newline: command substitution strips a trailing one, so the caller would get a sibling folder.
+canon() {
+  local p
+  p=$(cd "$1" 2>/dev/null && pwd -P && printf x) || return 1
+  p=${p%x}; p=${p%$'\n'}
+  case "$p" in *$'\n') return 1 ;; esac
+  printf '%s\n' "$p"
+}
 # The one per-machine home of the pipeline: the same expression as routine/install.sh.
 pipeline_home() { echo "${AGENT_PR_PIPELINE_HOME:-$HOME/.agent-pr-pipeline}"; }
 say() { echo "${1//$'\n'/ }"; }
@@ -514,8 +521,8 @@ case "$cmd" in
     [ $# -eq 1 ] || usage
     case "$1" in *$'\n'*) echo "KEPT ${1//$'\n'/ } refused: newline in the name"; exit 0 ;; esac
     mkdir -p "$1" || { echo "KEPT $1 cannot make the folder"; exit 0; }
-    tmp=$(canon "$1")
     # A symlink can resolve to a path with a newline, which the one-path-per-line list would split into two entries.
+    tmp=$(canon "$1") || { echo "KEPT $1 refused: newline in the resolved path"; exit 0; }
     case "$tmp" in *$'\n'*) echo "KEPT $1 refused: newline in the resolved path"; exit 0 ;; esac
     refusal=$(refused "$tmp") && { echo "KEPT $1 refused: $refusal"; exit 0; }
     if [ ! -f "$tmp/$MARK" ] && [ -n "$(find "$tmp" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]; then echo "KEPT $1 refused: has folders and no $MARK marker"; exit 0; fi

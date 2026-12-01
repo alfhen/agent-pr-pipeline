@@ -1016,6 +1016,30 @@ test('init refuses a symlink that resolves to a path with a newline', () => {
   assert.equal(listLines(t).length, 0)
 })
 
+test('init refuses a symlink whose target name ends in a newline, and marks no sibling', () => {
+  const t = build()
+  const sibling = join(t.dir, 'tf', 'w')
+  const real = `${sibling}\n`
+  mkdirSync(real, { recursive: true }); mkdirSync(sibling, { recursive: true })
+  const alias = join(t.dir, 'alias2'); symlinkSync(real, alias)
+  const r = run(t, ['init', alias])
+  assert.match(r.out, /^KEPT .* refused: newline in the resolved path/m); assert.doesNotMatch(r.out, /^MARKED/m)
+  assert.ok(!existsSync(join(sibling, '.pipeline-tmp')) && !existsSync(join(real, '.pipeline-tmp')))
+  assert.equal(listLines(t).length, 0)
+})
+
+test('sweep keeps a listed path that became a symlink to a folder whose name ends in a newline', () => {
+  const t = build(); oldSibling(t)
+  const d = join(t.dir, 'tf', 'w2'); mkdirSync(d, { recursive: true })
+  assert.match(run(t, ['init', d]).out, /^MARKED /)
+  const real = `${join(t.dir, 'tf', 'w3')}\n`
+  mkdirSync(real, { recursive: true }); writeFileSync(join(real, '.pipeline-tmp'), ''); writeFileSync(join(real, 'f.txt'), 'x'); ageAll(real, 8 * DAY)
+  rmSync(d, { recursive: true }); symlinkSync(real, d)
+  const r = sweep(t)
+  assert.ok(existsSync(join(real, 'f.txt')))
+  assertKept(r, d, 'refused: not the real path')
+})
+
 test('sweep keeps a listed old folder with a plain sub-folder, until it is gone, and removes one with loose files', () => {
   const t = build(); const s = oldSibling(t)
   const n1 = tmpFolder(t, 'n1'); mkdirSync(join(n1, 'notes')); writeFileSync(join(n1, 'notes/n.txt'), 'n'); ageAll(n1, 8 * DAY)
