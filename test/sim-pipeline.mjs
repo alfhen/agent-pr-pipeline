@@ -7896,6 +7896,13 @@ await check('a wave runs the sweep once before the first build', async () => {
   assert.doesNotMatch(x.sweeps[0].prompt, /--dry-run/)
   assert.deepEqual(x.result.sweep, SWEEP_LINES)
 })
+await check('SKILL.md says an omitted or true sweep runs for real', () => {
+  const skill = readFileSync(new URL('../skills/pr-pipeline/SKILL.md', import.meta.url), 'utf8')
+  const line = skill.split('\n').find(l => l.startsWith('- `sweep`:'))
+  assert.ok(line, 'sweep line')
+  assert.match(line, /omitted or `true`, the sweep runs for real/)
+  assert.doesNotMatch(line, /Any other value of `sweep` turns it off/)
+})
 await check('a wave of two PRs makes exactly one sweep call', () => {
   assert.equal(wsPositive.sweeps.length, 1)
   assert.deepEqual(wsPositive.result.sweep, SWEEP_LINES)
