@@ -515,6 +515,8 @@ case "$cmd" in
     case "$1" in *$'\n'*) echo "KEPT ${1//$'\n'/ } refused: newline in the name"; exit 0 ;; esac
     mkdir -p "$1" || { echo "KEPT $1 cannot make the folder"; exit 0; }
     tmp=$(canon "$1")
+    # A symlink can resolve to a path with a newline, which the one-path-per-line list would split into two entries.
+    case "$tmp" in *$'\n'*) echo "KEPT $1 refused: newline in the resolved path"; exit 0 ;; esac
     refusal=$(refused "$tmp") && { echo "KEPT $1 refused: $refusal"; exit 0; }
     if [ ! -f "$tmp/$MARK" ] && [ -n "$(find "$tmp" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]; then echo "KEPT $1 refused: has folders and no $MARK marker"; exit 0; fi
     if : > "$tmp/$MARK"; then

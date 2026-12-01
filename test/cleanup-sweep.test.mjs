@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, copyFileSync, chmodSync, realpathSync, readdirSync, statSync, rmSync, renameSync, appendFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, copyFileSync, chmodSync, realpathSync, readdirSync, statSync, rmSync, renameSync, appendFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1003,6 +1003,17 @@ test('init refuses a name with a newline, lists a folder once and still marks wh
   assert.match(r2.out, new RegExp(`^MARKED ${esc(u)}$`, 'm'))
   assert.match(r2.out, /^KEPT .* not listed: cannot write/m)
   assert.ok(existsSync(join(u, '.pipeline-tmp')))
+})
+
+test('init refuses a symlink that resolves to a path with a newline', () => {
+  const t = build()
+  const real = `${join(t.dir, 'tf', 'w')}\nother`
+  mkdirSync(real, { recursive: true })
+  const alias = join(t.dir, 'alias'); symlinkSync(real, alias)
+  const r = run(t, ['init', alias])
+  assert.match(r.out, /^KEPT .* refused: newline in the resolved path/m); assert.doesNotMatch(r.out, /^MARKED/m)
+  assert.ok(!existsSync(join(real, '.pipeline-tmp')))
+  assert.equal(listLines(t).length, 0)
 })
 
 test('sweep keeps a listed old folder with a plain sub-folder, until it is gone, and removes one with loose files', () => {
