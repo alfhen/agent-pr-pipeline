@@ -435,8 +435,9 @@ sweep_tmp_one() {
     else keep "holds files the pipeline did not make"; return 1; fi
   done
   if [ "$DRY" = 1 ]; then say "REMOVED $d"; return 0; fi
-  # The marker goes before rmdir, which fails on a folder that still holds it. A copy keeps its mtime for the restore.
-  copy=$(mktemp) && touch -r "$d/$MARK" "$copy" || { rm -f "$copy"; keep "cannot save the marker"; return 1; }
+  # The marker goes before rmdir, which fails on a folder that still holds it. A copy keeps its mtime for the restore. It lives in the home
+  # folder, not in TMPDIR, which can point inside the folder that is about to be deleted.
+  copy=$(mktemp "$(tmp_list).mark.XXXXXX" 2>/dev/null) && case "$copy" in "$d"/*) false ;; esac && touch -r "$d/$MARK" "$copy" || { rm -f "$copy"; keep "cannot save the marker"; return 1; }
   for e in "${subs[@]}" "${files[@]}"; do
     rm -rf "$e" || { rm -f "$copy"; keep "cannot delete"; return 1; }
   done
@@ -464,8 +465,9 @@ sweep_tmp() {
   done <"$list"
   [ "$changed" = 1 ] && [ "$DRY" != 1 ] || return 0
   nl=$(mktemp "$list.XXXXXX" 2>/dev/null) || return 0
-  : >"$nl"
-  for line in "${keepl[@]}"; do printf '%s\n' "$line" >>"$nl"; done
+  # A failed write must not replace the list with a partial one: the entries it lost would never be swept.
+  : >"$nl" || { rm -f "$nl"; return 0; }
+  for line in "${keepl[@]}"; do printf '%s\n' "$line" >>"$nl" || { rm -f "$nl"; return 0; }; done
   mv -f "$nl" "$list" 2>/dev/null || rm -f "$nl"
 }
 

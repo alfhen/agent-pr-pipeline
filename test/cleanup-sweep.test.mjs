@@ -1032,7 +1032,7 @@ test('sweep keeps a listed path that became a symlink to a folder whose name end
   const t = build(); oldSibling(t)
   const d = join(t.dir, 'tf', 'w2'); mkdirSync(d, { recursive: true })
   assert.match(run(t, ['init', d]).out, /^MARKED /)
-  const real = `${join(t.dir, 'tf', 'w3')}\n`
+  const real = `${d}\n`
   mkdirSync(real, { recursive: true }); writeFileSync(join(real, '.pipeline-tmp'), ''); writeFileSync(join(real, 'f.txt'), 'x'); ageAll(real, 8 * DAY)
   rmSync(d, { recursive: true }); symlinkSync(real, d)
   const r = sweep(t)
@@ -1079,6 +1079,30 @@ test('a failed rmdir keeps the folder, puts the marker back with its old mtime a
   assert.ok(existsSync(d)); assert.equal(statSync(join(d, '.pipeline-tmp')).mtimeMs, m0); assertListed(t, d)
   const r2 = sweep(t)
   assertRemoved(r2, d); assert.ok(!existsSync(d)); assertNotListed(t, d)
+})
+
+test('a failed rmdir restores the marker mtime when TMPDIR points inside the folder', () => {
+  const t = build(); const d = tmpFolder(t, 'a')
+  const cache = join(d, 'clone', 'cache'); mkdirSync(cache)
+  const fr = join(t.dir, 'fakermdir'); mkdirSync(fr); writeFileSync(join(fr, 'rmdir'), '#!/bin/sh\nexit 1\n'); chmodSync(join(fr, 'rmdir'), 0o755)
+  // GNU mktemp puts a bare `mktemp` in TMPDIR, BSD mktemp does not, so the fake makes both act like GNU.
+  writeFileSync(join(fr, 'mktemp'), '#!/bin/bash\n[ "$#" -eq 0 ] && set -- "$TMPDIR/tmp.XXXXXX"\nfor m in /usr/bin/mktemp /bin/mktemp; do [ -x "$m" ] && exec "$m" "$@"; done\nexit 1\n'); chmodSync(join(fr, 'mktemp'), 0o755)
+  const m0 = statSync(join(d, '.pipeline-tmp')).mtimeMs
+  const r = sweep(t, { env: { PATHPRE: fr, TMPDIR: cache } })
+  assertKept(r, d, 'cannot remove the folder')
+  assert.equal(statSync(join(d, '.pipeline-tmp')).mtimeMs, m0); assertListed(t, d)
+})
+
+test('a failed write of the list keeps the old list', () => {
+  const t = build(); const s = oldSibling(t); tmpFolder(t, 'k', { age: 0 })
+  const before = readFileSync(listFile(t), 'utf8')
+  const full = join(t.dir, 'full'); symlinkSync('/dev/full', full)
+  const fm = join(t.dir, 'fakemktemp'); mkdirSync(fm)
+  writeFileSync(join(fm, 'mktemp'), `#!/bin/bash\ncase "$1" in *tmp-folders.txt.XXXXXX) echo ${JSON.stringify(full)}; exit 0 ;; esac\nfor m in /usr/bin/mktemp /bin/mktemp; do [ -x "$m" ] && exec "$m" "$@"; done\nexit 1\n`); chmodSync(join(fm, 'mktemp'), 0o755)
+  const r = sweep(t, { env: { PATHPRE: fm } })
+  assertRemoved(r, s)
+  assert.equal(readFileSync(listFile(t), 'utf8'), before)
+  assert.ok(!existsSync(full))
 })
 
 test('sweep refuses a listed folder that is the top of a git repo, $HOME, TMPDIR or holds the current checkout', () => {
