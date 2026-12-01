@@ -1005,22 +1005,34 @@ test('init refuses a name with a newline, lists a folder once and still marks wh
   assert.ok(existsSync(join(u, '.pipeline-tmp')))
 })
 
-test('sweep keeps a listed old folder that holds files the pipeline did not make, until they are gone', () => {
+test('sweep keeps a listed old folder with a plain sub-folder, until it is gone, and removes one with loose files', () => {
   const t = build(); const s = oldSibling(t)
   const n1 = tmpFolder(t, 'n1'); mkdirSync(join(n1, 'notes')); writeFileSync(join(n1, 'notes/n.txt'), 'n'); ageAll(n1, 8 * DAY)
   const n2 = tmpFolder(t, 'n2', { io: 'io-large.notes-old' })
   const n3 = tmpFolder(t, 'n3'); writeFileSync(join(n3, 'keep.txt'), 'k'); ageAll(n3, 8 * DAY)
   const r = sweep(t)
   assertSiblingGone(t, r, s)
-  for (const d of [n1, n2, n3]) {
-    assertKept(r, d, 'holds files the pipeline did not make')
-    assert.ok(existsSync(join(d, 'clone/.git')) && existsSync(join(d, '.pipeline-tmp'))); assertListed(t, d)
-  }
-  assert.ok(existsSync(join(n1, 'notes/n.txt')) && existsSync(join(n1, 'io-large.x')) && existsSync(join(n2, 'io-large.notes-old')) && existsSync(join(n3, 'keep.txt')))
-  rmSync(join(n3, 'keep.txt'))
+  assertKept(r, n1, 'holds files the pipeline did not make')
+  assert.ok(existsSync(join(n1, 'clone/.git')) && existsSync(join(n1, '.pipeline-tmp')) && existsSync(join(n1, 'notes/n.txt')) && existsSync(join(n1, 'io-large.x')))
+  assertListed(t, n1)
+  for (const d of [n2, n3]) { assertRemoved(r, d); assert.ok(!existsSync(d)); assertNotListed(t, d) }
+  rmSync(join(n1, 'notes'), { recursive: true })
   const r2 = sweep(t)
-  assertRemoved(r2, n3); assert.ok(!existsSync(n3)); assertNotListed(t, n3)
-  assertKept(r2, n1, 'holds files the pipeline did not make')
+  assertRemoved(r2, n1); assert.ok(!existsSync(n1)); assertNotListed(t, n1)
+})
+
+test('sweep removes a listed folder in the state a finished wave leaves it', () => {
+  const t = build(); const s = oldSibling(t)
+  const d = join(t.dir, 'tf', 'wave'); mkdirSync(d, { recursive: true })
+  assert.match(run(t, ['init', d]).out, /^MARKED /)
+  must(d, 'init', '-q', 'review-X-r1')
+  mkdirSync(join(d, 'ev')); writeFileSync(join(d, 'ev/x.log'), 'l'); writeFileSync(join(d, 'sim.log'), 'l')
+  assert.match(run(t, ['clones', d, '--all']).out, /REMOVED/)
+  assert.ok(existsSync(join(d, 'sim.log')) && !existsSync(join(d, 'ev')))
+  ageAll(d, 8 * DAY)
+  const r = sweep(t)
+  assertSiblingGone(t, r, s)
+  assertRemoved(r, d); assert.ok(!existsSync(d)); assertNotListed(t, d)
 })
 
 test('a failed rmdir keeps the folder, puts the marker back with its old mtime and keeps the list line', () => {

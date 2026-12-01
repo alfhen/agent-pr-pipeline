@@ -17,7 +17,7 @@
 # that follow (the temporary folder, nested repos, ignored files, submodule state, worktree refs and HEAD) up to the removal, and an edit
 # in it is lost. It is accepted: the worktree had no change for 7 days.
 # sweep also cleans the temp folders that init listed in <home>/tmp-folders.txt. A listed temp folder is removed only when it has the marker,
-# refused says no, nothing in it changed for 7 days and it holds nothing but git checkouts and io-large files. A write between the 7-day
+# refused says no, nothing in it changed for 7 days and it holds only git checkouts and loose files (the logs and scripts the agents write there). A plain sub-folder or a link keeps it. A write between the 7-day
 # check and the removal can be lost. It is accepted for the same reason: the folder had no change for 7 days.
 MARK=.pipeline-tmp
 
@@ -424,7 +424,7 @@ sweep_tmp_one() {
     name=${e##*/}
     [ "$name" != "$MARK" ] || continue
     if [ -d "$e" ] && [ ! -L "$e" ] && [ -e "$e/.git" ]; then subs+=("$e")
-    elif [ -f "$e" ] && [ ! -L "$e" ] && [[ $name =~ ^io-large\.[A-Za-z0-9]+$ ]]; then files+=("$e")
+    elif [ -f "$e" ] && [ ! -L "$e" ]; then files+=("$e")
     else keep "holds files the pipeline did not make"; return 1; fi
   done
   if [ "$DRY" = 1 ]; then say "REMOVED $d"; return 0; fi
