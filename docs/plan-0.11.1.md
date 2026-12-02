@@ -128,7 +128,7 @@ Closes #944, #945, #948.
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278.
 
-QA: read-only. Precondition: the real checkout holds a local branch made by hand from a merged PR head, and the default branch is readable on GitHub. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run`, then again with `gh` made to fail (a `PATH` with a failing `gh`). Report each line. Expected: the first run keeps a branch whose tip is the default head and prints `REMOVED branch` for the hand-made one, the second prints `KEPT branch <b> cannot read` for every branch, and no branch is deleted. A QA whose precondition does not hold is reported as not run.
+QA: read-only. Precondition: the real checkout holds two local branches made by hand and older than 24 hours (made with `GIT_COMMITTER_DATE` and `GIT_REFLOG` time in the past, or left for a day): one at the head of a merged PR, one at the head of the default branch on GitHub. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` and report each line. Then run it again with a `gh` wrapper first on `PATH` that fails only the read of the default head (`repos/<repo>/commits/<default>`) and passes every other call to the real `gh`. Expected: the first run keeps the branch at the default head and prints `REMOVED branch` for the other, the second prints `KEPT branch <b> cannot read` for both, and no branch is deleted. When a branch cannot be aged, that scenario is reported as not run, and the unit cases cover it. A QA whose precondition does not hold is reported as not run.
 
 ### SC: temp folders and the test harness
 
