@@ -10,7 +10,7 @@
 
 ## Summary in plain words
 
-On 2026-12-02, 25 `review-minor` issues were open. This plan fixes 20 of them in six batch PRs in two waves. Three need a new step or a change of the merge path, so the maintainer moved them to 0.12.0. Two are closed.
+On 2026-12-02, 25 `review-minor` issues were open. This plan fixes 19 of them in six batch PRs in two waves. Four need a new step, a new record path or a change of the merge path, so the maintainer moved them to 0.12.0. Two are closed.
 
 Readers: the maintainer and the session that runs the batches.
 
@@ -19,6 +19,7 @@ Readers: the maintainer and the session that runs the batches.
 Taken by the maintainer on 2026-12-02:
 
 - #481, #586 and #609 are not in this plan. Each needs a new step or a merge-path design. They moved to the 0.12.0 milestone.
+- #596 is not in this plan. The plan review showed that its fix needs a new record path for fixer deviations (every `fixPrompt` caller, a source for each deviation, a reviewer rule for each source and the result field). It moved to the 0.12.0 milestone.
 - #385 is closed: only the version PR runs `manifest.sh --write`, and `release.sh` already refuses a manifest that does not match the tree.
 - #947 is closed: `canon` now fails for a path with a trailing newline, so `wt_check` keeps the worktree.
 - #124, #938, #952 and #957 are below the bar but small, and they are fixed.
@@ -32,7 +33,6 @@ Taken by the driving session, inside this plan (say before the merge to change o
 - #949: a refusal after the patch was read back names the patch in its `KEPT` line (`patch kept: <file>`). The patch stays on disk, as in the other keep paths.
 - #951: `say` keeps its rule (a newline becomes a space). `arch_file` replaces each control byte (newline included) in the folder name with `_`, so the patch name has no newline and every `ARCHIVED`, dry-run and `patch kept` line names a file that exists. The header of `cleanup.sh` says so.
 - #705: a break check of a case that cannot run alone with the change gives `not-run` with the cause `case cannot run alone`. This adds a seventh cause to the list in `agents/verifier.md`, `verifyPrompt` and SKILL.md step 2. The full-file run counts as `fails-without-change` only when the eval's own case ran in it and failed.
-- #596: the fixer and the reviewer stop for a plan conflict only when two plan statements cannot both hold, not when a Touches line is merely incomplete. A small change outside the Touches line goes in the `deviations` field of the fix answer, with a reason. The round loop adds it to `pr.deviations`, so the next reviewer rules on it and the PR body lists it. One rule for a deviation of the fixer: the reviewer accepts it when the change is small, a fix of a listed finding or of its sibling places needs it, and the reason is given. Otherwise it is a finding. The reviewer rule for the implementer stays as it is. The rule is in the `reviewPrompt` deviation sentence, `agents/reviewer.md` (## Deviations) and SKILL.md step 1.
 - #939: on a retry of the bot answer, a remote head that extends the pinned head with commits of the dead attempt is the expected head, when the pinned head is an ancestor of it and the agent's own login made every extra commit. The agent checks out that remote head and goes on from it, and the answer reports `codeChanged: true`, so the bot check runs. The answer prompt, the `RETRY` note (for the bot answer only) and `agents/bot-answerer.md` state this in the same words.
 
 ## Rules for every PR
@@ -64,9 +64,9 @@ Why two waves: each wave holds one sweep batch with its own functions of `cleanu
 | `scripts/cleanup.sh` | `sweep_worktree`, `sweep_archive`, `has_ignored`, header | | | `sweep_branch`, `sweep_main` | `sweep_tmp_one` | |
 | `test/cleanup-sweep.test.mjs` | new cases | | | `build()`, new cases | `GIT_ENV`, list-write case, new case | |
 | `test/wave-prompts.test.mjs` | | new cases | | | | new cases |
-| `workflows/run-wave.js` | | init block, `call()` RETRY note, `answerPrompt` step 1 | | | | `verifyPrompt`, `fixPrompt`, `reviewPrompt` (stop sentence and deviation sentence), FIX schema, round loop |
-| `agents/` | | `bot-answerer.md` | | | | `verifier.md`, `fixer.md`, `reviewer.md` |
-| `skills/pr-pipeline/SKILL.md` | | failure table row | | | | step 1 deviation sentence, step 2, step 3, row `needs human: plan conflict` |
+| `workflows/run-wave.js` | | init block, `call()` RETRY note, `answerPrompt` step 1 | | | | `verifyPrompt` |
+| `agents/` | | `bot-answerer.md` | | | | `verifier.md` |
+| `skills/pr-pipeline/SKILL.md` | | failure table row | | | | step 2 |
 | `scripts/land-wave.sh`, `scripts/release.sh` | | | yes | | | |
 
 ## Entries
@@ -144,18 +144,17 @@ Closes #952, #956, #957.
 
 QA: read-only. Precondition: the real temp folder holds a listed child named `open-1` made by hand, with the list entry aged by `touch`. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` and report each line. Expected: the dry run prints what a real run would print for it, and nothing is deleted. A QA whose precondition does not hold is reported as not run.
 
-### PW: prompt wording of the verifier and the fixer
+### PW: the break-check rule of the verifier
 
-Closes #596, #705.
+Closes #705.
 
 - #705: `agents/verifier.md`, `verifyPrompt` and SKILL.md step 2 say that the full-file run counts as `fails-without-change` only when the eval's own case ran in it and failed. A case that cannot run alone with the change gives `not-run` with the cause `case cannot run alone`.
-- #596: `fixPrompt` step 3, the `stopOnConflict` sentence of `reviewPrompt`, SKILL.md step 3 with the row `needs human: plan conflict`, and `agents/fixer.md` state one rule: stop with `planConflict` or a `plan conflict:` title only when two plan statements cannot both hold. A small change outside the Touches line goes in a new `deviations` field of the FIX schema. `fixPrompt` passes `deviations` true to `fixedEvalsText`, the round loop appends `fix.deviations` to `pr.deviations`, and the next reviewer rules on each one. The `reviewPrompt` deviation sentence, the ## Deviations section of `agents/reviewer.md` and the SKILL.md deviation sentence add the accept rule for a fixer deviation: accept it when the change is small, a fix of a listed finding or of its sibling places needs it, and the reason is given. The sentence for the implementer stays as it is.
 
-**Touches:** `workflows/run-wave.js` (`verifyPrompt`, `fixPrompt` step 3 and its `fixedEvalsText` call, the `stopOnConflict` sentence of `reviewPrompt`, the FIX schema, the round loop where `fix` is read; the `pr.deviations` sentence of `reviewPrompt`); `agents/verifier.md`; `agents/fixer.md`; `agents/reviewer.md` (## Deviations); `skills/pr-pipeline/SKILL.md` (step 2, the break-check sentences; step 3, the plan-conflict sentence; the row `needs human: plan conflict`; step 1, the deviation sentence); `test/sim-pipeline.mjs` (a new block with one case for the fixer deviation, and the case E02-6 where it pins the old sentence); `test/build-against-evals.test.mjs` (the case `E02-6 the reviewer agent file holds the deviation rule`); `test/break-check-rule.test.mjs` (the cause list case); `test/wave-prompts.test.mjs` (new cases).
+**Touches:** `workflows/run-wave.js` (`verifyPrompt`); `agents/verifier.md`; `skills/pr-pipeline/SKILL.md` (step 2, the break-check sentences); `test/break-check-rule.test.mjs` (the cause list case); `test/wave-prompts.test.mjs` (new cases).
 
-**Acceptance:** `node --test test/break-check-rule.test.mjs test/wave-prompts.test.mjs` passes, with cases that read the new rules and fail on badc278. One case checks that no review or fix prompt of a code PR names a plain change outside the Touches line as a plan conflict and that the FIX schema lists `deviations`. `node test/sim-pipeline.mjs` passes, with a case where the fix answer of round 1 holds a deviation and the prompt of `review:C1#2` lists it and holds the accept rule text, not only the sentence about the Touches line. It fails on badc278. `node --test test/build-against-evals.test.mjs` passes with the changed E02-6 case.
+**Acceptance:** `node --test test/break-check-rule.test.mjs test/wave-prompts.test.mjs` passes, with cases that read the new rule in `verifyPrompt`, `agents/verifier.md` and SKILL.md step 2 and fail on badc278.
 
-QA: read-only. Precondition: a scratch docs wave of `alfhen/pipeline-dogfood` with one eval. Print the verify prompt, the fix prompt and the review prompt from one real `run-wave` and report them. Expected: each holds the new rule text and none holds the old Touches-line stop. A QA whose precondition does not hold is reported as not run.
+QA: read-only. Precondition: a scratch docs wave of `alfhen/pipeline-dogfood` with one eval. Print the verify prompt from one real `run-wave` and report it. Expected: it holds the new rule text and the cause `case cannot run alone`. A QA whose precondition does not hold is reported as not run.
 
 ## After the waves
 
