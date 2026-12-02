@@ -75,24 +75,24 @@ test('docs say entries of one wave can share a file when they edit different par
   assert.match(step1, /names the function or section for a shared file/)
 })
 
-test('docs name release 2 as 0.11.0 and do not promise stage 2 or the runner deletion in 0.9.0', () => {
+test('docs name release 2 as 0.12.0 and do not promise stage 2 or the runner deletion in 0.9.0', () => {
   for (const f of ['../docs/cloud-routines.md', '../docs/routine.md', '../skills/pr-pipeline/SKILL.md']) {
     const lines = readFileSync(new URL(f, import.meta.url), 'utf8').split('\n')
     assert.ok(lines.length > 1, f)
-    assert.ok(lines.some((l) => /0\.11\.0|release 2/i.test(l)), f)
+    assert.ok(lines.some((l) => /0\.12\.0|release 2/i.test(l)), f)
     for (const l of lines) {
       if (l.includes('0.9.0')) assert.doesNotMatch(l, /stage 2|2 to 4|local runner|deletes/i, `${f}: ${l}`)
-      assert.doesNotMatch(l, /release 2 \(0\.10\.0\)/i, `${f}: ${l}`)
+      assert.doesNotMatch(l, /release 2 \(0\.1[01]\.0\)/i, `${f}: ${l}`)
     }
   }
   const text = readFileSync(new URL('../docs/cloud-routines.md', import.meta.url), 'utf8')
-  assert.match(text.split('\n').find((l) => l.startsWith('| 2 to 4 |')), /Release 2 \(0\.11\.0\)/)
+  assert.match(text.split('\n').find((l) => l.startsWith('| 2 to 4 |')), /Release 2 \(0\.12\.0\)/)
   const needs = readFileSync(new URL('../README.md', import.meta.url), 'utf8').split('\n').find((l) => l.startsWith('- A review bot on the repo'))
   assert.match(needs, /whose changed files cannot be read, or whose changed-file list holds 3000 files or more, does not clear the gate this way/)
   const targets = [
-    ['../docs/routine.md', (l) => l.startsWith('Cloud routines replace the local routine'), /until release 2 \(0\.11\.0\) deletes the local runner code\./],
-    ['../skills/pr-pipeline/SKILL.md', (l) => l.startsWith('- `routine/`:'), /release 2 \(0\.11\.0\) deletes it\./],
-    ['../docs/cloud-routines.md', (l) => /deletes the local runner code/.test(l), /Release 2 \(0\.11\.0\) deletes the local runner code\./],
+    ['../docs/routine.md', (l) => l.startsWith('Cloud routines replace the local routine'), /until release 2 \(0\.12\.0\) deletes the local runner code\./],
+    ['../skills/pr-pipeline/SKILL.md', (l) => l.startsWith('- `routine/`:'), /release 2 \(0\.12\.0\) deletes it\./],
+    ['../docs/cloud-routines.md', (l) => /deletes the local runner code/.test(l), /Release 2 \(0\.12\.0\) deletes the local runner code\./],
   ]
   for (const [f, pick, want] of targets) {
     const found = readFileSync(new URL(f, import.meta.url), 'utf8').split('\n').filter(pick)
