@@ -16,10 +16,20 @@
 # written and read back, and after a fresh snapshot equals the first one. A small window remains after that snapshot: it spans the checks
 # that follow (the temporary folder, nested repos, ignored files, submodule state, worktree refs and HEAD) up to the removal, and an edit
 # in it is lost. It is accepted: the worktree had no change for 7 days.
+# sweep also cleans the temp folders that init listed in <home>/tmp-folders.txt. A listed temp folder is removed only when it has the marker,
+# refused says no, nothing in it changed for 7 days and it holds only git checkouts and loose files (the logs and scripts the agents write there). A plain sub-folder or a link keeps it. A write between the 7-day
+# check and the removal can be lost. It is accepted for the same reason: the folder had no change for 7 days.
 MARK=.pipeline-tmp
 
 usage() { echo "usage: cleanup.sh init <tmp> | clones <tmp> <id>|--all [<keep-id>...] | worktrees <owner/repo> <path>... | sweep <owner/repo> <folder> [--dry-run]" >&2; exit 2; }
-canon() { (cd "$1" 2>/dev/null && pwd -P); }
+# canon fails for a path that ends in a newline: command substitution strips a trailing one, so the caller would get a sibling folder.
+canon() {
+  local p
+  p=$(cd "$1" 2>/dev/null && pwd -P && printf x) || return 1
+  p=${p%x}; p=${p%$'\n'}
+  case "$p" in *$'\n') return 1 ;; esac
+  printf '%s\n' "$p"
+}
 # The one per-machine home of the pipeline: the same expression as routine/install.sh.
 pipeline_home() { echo "${AGENT_PR_PIPELINE_HOME:-$HOME/.agent-pr-pipeline}"; }
 say() { echo "${1//$'\n'/ }"; }
@@ -50,6 +60,9 @@ wt_check() {
   if [ -n "$extra" ]; then case "$extra/" in "$WT_PATH"/*) WT_WHY=$inside; return 1 ;; esac; fi
   return 0
 }
+
+# The list of marked temp folders. init adds to it, sweep reads it and rewrites it.
+tmp_list() { echo "$(pipeline_home)/tmp-folders.txt"; }
 
 # ---- sweep ----
 . "$(dirname "$0")/gh-read.sh"
@@ -390,6 +403,77 @@ sweep_remote() {
   done < <(GIT_TERMINAL_PROMPT=0 git -C "$MAIN" ls-remote --heads origin 2>/dev/null)
 }
 
+# sweep_tmp_one handles one listed temp folder. It returns 0 when the list line is to go (the folder is gone or removed) and 1 when it stays.
+sweep_tmp_one() {
+  local d=$1 why e name copy rc out
+  local -a ents=() subs=() files=()
+  keep() { say "KEPT $d $1"; }
+  [ -e "$d" ] || [ -L "$d" ] || return 0
+  [ -d "$d" ] || { keep "not a folder"; return 1; }
+  [ "$(canon "$d")" = "$d" ] || { keep "refused: not the real path"; return 1; }
+  { [ -f "$d/$MARK" ] && [ ! -L "$d/$MARK" ]; } || { keep "no marker"; return 1; }
+  why=$(refused "$d") && { keep "refused: $why"; return 1; }
+  for e in "$FOLDER" "$MAIN" "$(pwd -P)"; do
+    case "$e/" in "$d"/*) keep "holds the current folder"; return 1 ;; esac
+  done
+  [ -r "$d" ] && [ -x "$d" ] || { keep "cannot read"; return 1; }
+  shopt -s dotglob nullglob
+  ents=("$d"/*)
+  shopt -u dotglob nullglob
+  for e in "${ents[@]}"; do
+    name=${e##*/}
+    case "$name" in open-*) keep "$name folder"; return 1 ;; esac
+  done
+  out=$(find "$d" -type f -mmin -10080 -print -quit 2>/dev/null); rc=$?
+  [ "$rc" -eq 0 ] || { keep "cannot read"; return 1; }
+  [ -z "$out" ] || { keep "changed in the last 7 days"; return 1; }
+  for e in "${ents[@]}"; do
+    name=${e##*/}
+    [ "$name" != "$MARK" ] || continue
+    if [ -d "$e" ] && [ ! -L "$e" ] && [ -e "$e/.git" ]; then subs+=("$e")
+    elif [ -f "$e" ] && [ ! -L "$e" ]; then files+=("$e")
+    elif [ "$DRY" = 1 ] && case "$DRY_GONE" in *$'\n'"$e"$'\n'*) true ;; *) false ;; esac; then :
+    else keep "holds files the pipeline did not make"; return 1; fi
+  done
+  # A dry run removes nothing, so a listed child it reported as removed must not still count as a plain sub-folder of its parent.
+  if [ "$DRY" = 1 ]; then DRY_GONE="$DRY_GONE$d"$'\n'; say "REMOVED $d"; return 0; fi
+  # The marker goes before rmdir, which fails on a folder that still holds it. A copy keeps its mtime for the restore. It lives in the home
+  # folder, not in TMPDIR, which can point inside the folder that is about to be deleted.
+  copy=$(mktemp "$(tmp_list).mark.XXXXXX" 2>/dev/null) && case "$copy" in "$d"/*) false ;; esac && touch -r "$d/$MARK" "$copy" || { rm -f "$copy"; keep "cannot save the marker"; return 1; }
+  for e in "${subs[@]}" "${files[@]}"; do
+    rm -rf "$e" || { rm -f "$copy"; keep "cannot delete"; return 1; }
+  done
+  rm -f "$d/$MARK"
+  if rmdir "$d" 2>/dev/null; then rm -f "$copy"; say "REMOVED $d"; return 0; fi
+  if { : >"$d/$MARK" && touch -r "$copy" "$d/$MARK"; } 2>/dev/null; then keep "cannot remove the folder"; else keep "marker lost: cannot restore"; fi
+  rm -f "$copy"
+  return 1
+}
+
+# sweep_tmp reads the list, cleans each folder and rewrites the list through a temp file and mv, so a reader never sees half a list. A line
+# that a parallel init adds during the rewrite can be lost, and then the folder is only not swept.
+sweep_tmp() {
+  local list line seen nl changed=0
+  local -a keepl=()
+  DRY_GONE=$'\n'
+  list=$(tmp_list)
+  [ -f "$list" ] || return 0
+  seen=$'\n'
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    case "$line" in /?*) ;; *) keepl+=("$line"); continue ;; esac
+    case "$seen" in *$'\n'"$line"$'\n'*) changed=1; continue ;; esac
+    seen="$seen$line"$'\n'
+    if sweep_tmp_one "$line"; then changed=1; else keepl+=("$line"); fi
+  done <"$list"
+  [ "$changed" = 1 ] && [ "$DRY" != 1 ] || return 0
+  nl=$(mktemp "$list.XXXXXX" 2>/dev/null) || return 0
+  # A failed write must not replace the list with a partial one: the entries it lost would never be swept.
+  : >"$nl" || { rm -f "$nl"; return 0; }
+  for line in "${keepl[@]}"; do printf '%s\n' "$line" >>"$nl" || { rm -f "$nl"; return 0; }; done
+  mv -f "$nl" "$list" 2>/dev/null || rm -f "$nl"
+}
+
 sweep_main() {
   local a i line b re
   local -a args=()
@@ -433,17 +517,25 @@ sweep_main() {
     [ -n "$b" ] && sweep_branch "$b"
   done < <(git -C "$MAIN" for-each-ref --format='%(refname)' refs/heads | sed 's|^refs/heads/||')
   sweep_remote
+  sweep_tmp
 }
 
 cmd=$1; shift
 case "$cmd" in
   init)
     [ $# -eq 1 ] || usage
+    case "$1" in *$'\n'*) echo "KEPT ${1//$'\n'/ } refused: newline in the name"; exit 0 ;; esac
     mkdir -p "$1" || { echo "KEPT $1 cannot make the folder"; exit 0; }
-    tmp=$(canon "$1")
+    # A symlink can resolve to a path with a newline, which the one-path-per-line list would split into two entries.
+    tmp=$(canon "$1") || { echo "KEPT $1 refused: newline in the resolved path"; exit 0; }
+    case "$tmp" in *$'\n'*) echo "KEPT $1 refused: newline in the resolved path"; exit 0 ;; esac
     refusal=$(refused "$tmp") && { echo "KEPT $1 refused: $refusal"; exit 0; }
     if [ ! -f "$tmp/$MARK" ] && [ -n "$(find "$tmp" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]; then echo "KEPT $1 refused: has folders and no $MARK marker"; exit 0; fi
-    : > "$tmp/$MARK" && echo "MARKED $tmp" || echo "KEPT $1 cannot write the marker"
+    if : > "$tmp/$MARK"; then
+      echo "MARKED $tmp"
+      list=$(tmp_list)
+      { mkdir -p "$(dirname "$list")" && { grep -qxF -- "$tmp" "$list" 2>/dev/null || printf '%s\n' "$tmp" >>"$list"; }; } 2>/dev/null || echo "KEPT $tmp not listed: cannot write $list"
+    else echo "KEPT $1 cannot write the marker"; fi
     ;;
   clones)
     [ $# -ge 2 ] || usage
