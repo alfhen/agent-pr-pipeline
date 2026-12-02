@@ -120,7 +120,7 @@ QA: read-only. For #124: precondition, a scratch copy of `scripts/release.sh` ca
 
 Closes #944, #945, #948.
 
-- #944: `sweep_branch` keeps the tip that `assess_run` assessed. Right before it deletes the branch, it reads the tip again and deletes only when the new read equals the assessed tip and no worktree has the branch checked out. It deletes with `git update-ref -d refs/heads/<b> <assessed tip>`, so a branch that moves after the read is not deleted either.
+- #944: `sweep_branch` keeps the tip that `assess_run` assessed. Right before it deletes the branch, it reads the tip again and deletes only when the new read equals the assessed tip and no worktree has the branch checked out. It deletes with `git update-ref -d refs/heads/<b> <assessed tip>`, so a branch that moves after the read is not deleted either. `git branch -D` also removed the `branch.<b>` config, and `update-ref -d` does not, so after a successful delete the sweep removes that section (`git config --remove-section branch.<b>`, where a missing section is not an error). When the delete fails, the config stays.
 - #945: `sweep_main` reads the head of the default branch on GitHub once. `sweep_branch` keeps a branch whose tip is that head. A failed read keeps every branch with `KEPT branch <b> cannot read`.
 - #948: `sweep_branch` calls `assess_run`, not `assess`, before it deletes a branch.
 
