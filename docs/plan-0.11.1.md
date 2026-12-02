@@ -154,7 +154,7 @@ Closes #705.
 
 **Acceptance:** `node --test test/break-check-rule.test.mjs test/wave-prompts.test.mjs` passes, with cases that read the new rule in `verifyPrompt`, `agents/verifier.md` and SKILL.md step 2 and fail on badc278.
 
-QA: read-only. Precondition: a scratch docs wave of `alfhen/pipeline-dogfood` with one eval. Print the verify prompt from one real `run-wave` and report it. Expected: it holds the new rule text and the cause `case cannot run alone`. A QA whose precondition does not hold is reported as not run.
+QA: this run writes to the scratch repo `alfhen/pipeline-dogfood` (the build pushes its branch before the verifier runs, and later steps can update its PR), and writes nothing to this repo or the real checkout. Precondition: a scratch docs wave of `alfhen/pipeline-dogfood` with one eval. Print the verify prompt from one real `run-wave` and report it. Expected: it holds the new rule text and the cause `case cannot run alone`. A QA whose precondition does not hold is reported as not run.
 
 ## After the waves
 
