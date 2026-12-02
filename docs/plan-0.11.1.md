@@ -31,7 +31,7 @@ Taken by the driving session, inside this plan (say before the merge to change o
 - #945: the sweep reads the head of the default branch on GitHub once, in `sweep_main`. A branch whose tip is that head is kept, as choice 4 of plan 0.11.0 says. When the read fails, the sweep keeps every branch in this run with `KEPT branch <b> cannot read`, the same text as other failed reads. This fails closed.
 - #948: the branch pass calls `assess_run`, not the cached `assess`, right before it deletes a branch.
 - #949: a refusal after the patch was read back names the patch in its `KEPT` line (`patch kept: <file>`). The patch stays on disk, as in the other keep paths.
-- #951: `say` keeps its rule (a newline becomes a space). `arch_file` replaces each control byte (newline included) in the folder name with `_`, so the patch name has no newline. After a real archive, every `ARCHIVED` and `patch kept` line names a file that exists. A dry run writes no patch, so its `ARCHIVED` line names the file that a real run would write. The header of `cleanup.sh` says so.
+- #951: `say` keeps its rule (a newline becomes a space). `arch_file` replaces each control byte (newline included) in the folder name with `_`, so the patch name has no newline. This holds when the path of the pipeline home has no newline; a home path with one is out of scope, because `say` still turns it into a space. After a real archive, every `ARCHIVED` and `patch kept` line names a file that exists. A dry run writes no patch, so its `ARCHIVED` line names the file that a real run would write. The header of `cleanup.sh` says so.
 - #705: a break check of a case that cannot run alone with the change gives `not-run` with the cause `case cannot run alone`. This adds a seventh cause to the list in `agents/verifier.md`, `verifyPrompt` and SKILL.md step 2. The full-file run counts as `fails-without-change` only when the eval's own case ran in it and failed.
 - #939: on a retry of the bot answer, a remote head that extends the pinned head with commits of the dead attempt is the expected head, when the pinned head is an ancestor of it and the agent's own login made every extra commit. The agent checks out that remote head and goes on from it, and the answer reports `codeChanged: true`, so the bot check runs. The answer prompt, the `RETRY` note (for the bot answer only), `agents/bot-answerer.md`, the SKILL.md step 10 paragraph that starts "The answer agent works on the pinned head" and the expected-head text of the SKILL.md row `bot answer: head moved` state this in the same words.
 
@@ -43,7 +43,7 @@ Taken by the driving session, inside this plan (say before the merge to change o
 - Each closing line is on its own line in the description of the PR.
 - `workflows/run-wave.js` stays plain JavaScript with no filesystem, no `Date.now` and no `Math.random`. No batch adds a role, a step or a run-wave argument.
 - Every batch touches a gated path, so the maintainer merges each PR.
-- In `test/cleanup-sweep.test.mjs` only batch SB edits `build()`. The other batches add their cases as new blocks and do not edit `build()` or `sweep()`, except batch SC, which edits `GIT_ENV` only.
+- In `test/cleanup-sweep.test.mjs` only batch SB edits `build()`. The other batches add their cases as new blocks and do not edit `build()` or `sweep()`, except batch SC, which edits `GIT_ENV` and the list-write failure case.
 - In `test/sim-pipeline.mjs` each batch adds its cases as one block and edits only the cases its Touches line names.
 - Tests never touch the real `~/.agent-pr-pipeline` (set `AGENT_PR_PIPELINE_HOME`) or the real checkout.
 - Docs: Simplified Technical English, no em dashes. Code comments say why, never what.
@@ -107,20 +107,20 @@ QA: this run writes to the scratch repo `alfhen/pipeline-dogfood` (the build and
 Closes #124, #543, #894.
 
 - #543: after `wait_rerun_started` finds the new run, `land-wave.sh` waits one third of its poll pause before `wait_ci` reads the check runs.
-- #894: each `read_failing` call sets `pending` from the count it reads, so a run queued after the last `wait_ci` poll keeps the review request back. `land()` in `test/land.test.mjs` takes options, so the existing `--review` case runs with `--review`.
+- #894: each `read_failing` call sets `pending` from the count it reads, so a run queued after the last `wait_ci` poll keeps the review request back. A head with no runs and no statuses after the last poll keeps `pending=1`, so the land still reports `WAITING`. `land()` in `test/land.test.mjs` takes options, so the existing `--review` case runs with `--review`.
 - #124: the trigger check of `release.sh` strips a `#` comment from the `on:` line and does not count a `release` key inside a flow mapping (`{ ... }`).
 
 **Touches:** `scripts/land-wave.sh` (the rerun block of the main loop, `read_failing`); `scripts/release.sh` (the trigger check); `test/land.test.mjs` (`land()`, new cases); `test/release.test.mjs` (new cases).
 
-**Acceptance:** `node --test test/land.test.mjs test/release.test.mjs` passes, with a late-queue case and the two trigger cases of #124, each failing on badc278.
+**Acceptance:** `node --test test/land.test.mjs test/release.test.mjs` passes, with a late-queue case, a case for a head with no runs and no statuses that still reports `WAITING`, a case for #543 that records the pauses of a rerun (a fake `sleep` first on `PATH`) and fails when the wait after `wait_rerun_started` is removed, and the two trigger cases of #124. Each fails on badc278.
 
-QA: read-only. For #124: precondition, a scratch copy of `scripts/release.sh` can read a local workflow folder through a fake `gh` (as `test/release.test.mjs` does), with two workflow files: one whose `on:` line ends with a `# release` comment, and one with `on: { workflow_dispatch: { inputs: { release: {} } } }`. Run the dry run on each and report the trigger line. Expected: `MISSING: no workflow has a release or tag trigger` for both. For #894: precondition, a real open PR of `alfhen/pipeline-dogfood` that is `CONFLICTING`, with finished CI and a checked sha equal to its head. Run `land-wave.sh alfhen/pipeline-dogfood <pr>:<head sha>` and report the output. Expected: `LAND FIX #<pr> state=CONFLICTING failing=[]`, exit 3, no merge and no rerun call. Report it as not run when no such PR exists. #543 is reported as not run: only a rerun reaches the changed wait, and a rerun is a write. The unit cases of the Acceptance line cover it.
+QA: read-only. For #124: precondition, a scratch copy of `scripts/release.sh` can read a local workflow folder through a fake `gh` (as `test/release.test.mjs` does), with two workflow files: one whose `on:` line ends with a `# release` comment, and one with `on: { workflow_dispatch: { inputs: { release: {} } } }`. Run the dry run on each and report the trigger line. Expected: `MISSING: no workflow has a release or tag trigger` for both. For #894: precondition, a real open PR of `alfhen/pipeline-dogfood` that is `CONFLICTING`, with finished CI and a checked sha equal to its head. Run `land-wave.sh alfhen/pipeline-dogfood <pr>:<head sha>` and report the output. Expected: `LAND FIX #<pr> state=CONFLICTING failing=[]`, exit 3, no merge and no rerun call. Report it as not run when no such PR exists. #543 is reported as not run: only a rerun reaches the changed wait, and a rerun is a write. The #543 case of the Acceptance line covers it.
 
 ### SB: the branch pass of the sweep
 
 Closes #944, #945, #948.
 
-- #944: right before it deletes a branch, `sweep_branch` reads the branch tip again and checks that no worktree has it checked out. It deletes with `git update-ref -d refs/heads/<b> <tip>`, so a moved branch is not deleted.
+- #944: `sweep_branch` keeps the tip that `assess_run` assessed. Right before it deletes the branch, it reads the tip again and deletes only when the new read equals the assessed tip and no worktree has the branch checked out. It deletes with `git update-ref -d refs/heads/<b> <assessed tip>`, so a branch that moves after the read is not deleted either.
 - #945: `sweep_main` reads the head of the default branch on GitHub once. `sweep_branch` keeps a branch whose tip is that head. A failed read keeps every branch with `KEPT branch <b> cannot read`.
 - #948: `sweep_branch` calls `assess_run`, not `assess`, before it deletes a branch.
 
