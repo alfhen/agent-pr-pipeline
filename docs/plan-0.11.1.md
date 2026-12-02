@@ -75,7 +75,7 @@ Why two waves: each wave holds one sweep batch with its own functions of `cleanu
 
 Closes #943, #946, #949, #950, #951, #953.
 
-- #943: in a dry run, `sweep_worktree` checks that `arch_dir` can be made (it exists and is writable, or its parent is) before it prints `ARCHIVED` and `REMOVED`. When it cannot, it prints the `KEPT ... cannot archive` line and adds nothing to `GONE`.
+- #943: in a dry run, `sweep_worktree` checks that `arch_dir` can be made, as the `mkdir -p` of the real run would make it: it walks up from `arch_dir` to the nearest path that exists, and that path must be a folder that is writable and searchable (`-d`, `-w`, `-x`). A file, or a link to a file, at any level fails the check. A home with no `archive` folder yet passes when the home is writable. When the check fails, the dry run prints the `KEPT ... cannot archive` line and adds nothing to `GONE`.
 - #946: the clean removal path calls the autocrlf part of `converted_files` and keeps the worktree with `KEPT ... converted files` when it finds one.
 - #949: the late refusals in `sweep_archive` name the patch file in their `KEPT` text.
 - #950: after `sweep_archive`, and before the forced removal, `sweep_worktree` checks again that nothing changed in 7 days (`recent "$p" 10080`), and keeps the worktree with the patch named when something did.
@@ -86,7 +86,7 @@ Closes #943, #946, #949, #950, #951, #953.
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278. The case for #951 builds a dirty, aged worktree whose folder name holds a newline, runs the sweep, takes the path after `ARCHIVED` and checks that the file exists.
 
-QA: read-only. Precondition: the real checkout holds an aged `wf_` worktree of a merged PR, made by hand if none exists. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` on the real checkout with an unwritable archive folder (`AGENT_PR_PIPELINE_HOME` set to a read-only folder), then with a writable one. Report each line. Expected: the first run prints `KEPT ... cannot archive` and no `REMOVED`, the second prints `ARCHIVED <file>` and `REMOVED`, and nothing is deleted or written. A QA whose precondition does not hold is reported as not run.
+QA: read-only. Precondition: the real checkout holds a `wf_` worktree of a merged PR, made by hand if none exists. It is dirty (one edited tracked file), and every file and folder in it is older than 7 days (`touch -t`). Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` on the real checkout with `AGENT_PR_PIPELINE_HOME` set to a read-only folder, then set to a new empty writable folder. Report each line. Expected: the first run prints `KEPT ... cannot archive` and no `REMOVED`, the second prints `ARCHIVED <file>` and `REMOVED`, and nothing is deleted or written. A QA whose precondition does not hold is reported as not run.
 
 ### WB: the workflow and the bot answer
 
@@ -100,7 +100,7 @@ Closes #938, #939, #958.
 
 **Acceptance:** `node test/sim-pipeline.mjs` passes, with a case where `init` prints a `KEPT ... not listed` line and the result's `warnings` holds it, and a case where a bot answer retry after its own push reaches the bot check. In that case the fake `botAnswer` returns `headMoved: true` on the retry unless the retry prompt holds the new rule text, so it fails on badc278 and when the `RETRY` change is removed. `node --test test/wave-prompts.test.mjs` also passes, with a case that reads `answerPrompt`, the `botAnswer` retry prompt and `agents/bot-answerer.md` and checks that each holds the ancestor check and the own-login rule.
 
-QA: run the real step read-only. Precondition: `alfhen/pipeline-dogfood` has a scratch docs wave, and its list file can be made unwritable by hand. Run one real `run-wave` with `sweep: "dry-run"` and report `result.warnings`. Expected: a `KEPT ... not listed` line from `init` is in `warnings`. Then print the `answerPrompt` of a real bot-answer item and check that step 1 holds the rule. A QA whose precondition does not hold is reported as not run.
+QA: run the real step read-only. Precondition: `alfhen/pipeline-dogfood` has a scratch docs wave, and its list file can be made unwritable by hand, and the `tmp` folder of the run is new and not yet in `tmp-folders.txt` (`init` writes the list only for a new folder). Run one real `run-wave` with `sweep: "dry-run"` and report `result.warnings`. Expected: a `KEPT ... not listed` line from `init` is in `warnings`. Then print the `answerPrompt` of a real bot-answer item and check that step 1 holds the rule. A QA whose precondition does not hold is reported as not run.
 
 ### LR: land and release
 
