@@ -154,7 +154,7 @@ Closes #705.
 
 **Acceptance:** `node --test test/break-check-rule.test.mjs test/wave-prompts.test.mjs` passes, with cases that read the new rule in `verifyPrompt`, `agents/verifier.md` and SKILL.md step 2 and fail on badc278.
 
-QA: this run writes to the scratch repo `alfhen/pipeline-dogfood` (the build pushes its branch before the verifier runs, and later steps can update its PR), and writes nothing to this repo or the real checkout. Precondition: a scratch code item of `alfhen/pipeline-dogfood` (kind `code`, not `docs`) with one eval given in `prs[].evals`, so the run reaches the verifier. Run one real `run-wave` on it, read the prompt of the `verify:<id>#1` agent from the run's agent transcripts, and report it. Expected: it holds the new rule text and the cause `case cannot run alone`. A QA whose precondition does not hold is reported as not run.
+QA: this run writes to the scratch repo `alfhen/pipeline-dogfood` (the build pushes its branch before the verifier runs, and later steps can update its PR), and writes nothing to this repo or the real checkout. Precondition: a scratch code item of `alfhen/pipeline-dogfood` (kind `code`, not `docs`) with one eval of kind `error path` given in `prs[].evals`, so the list passes the list rules and can pass the evals check and the run reaches the verifier. When the run stops before the verifier (for example `evals refused:` or `evals check:`), the QA is reported as not run. Run one real `run-wave` on it, read the prompt of the `verify:<id>#1` agent from the run's agent transcripts, and report it. Expected: it holds the new rule text and the cause `case cannot run alone`. A QA whose precondition does not hold is reported as not run.
 
 ## After the waves
 
