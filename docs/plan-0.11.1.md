@@ -30,10 +30,10 @@ Taken by the driving session, inside this plan (say before the merge to change o
 - #945: the sweep reads the head of the default branch on GitHub once, in `sweep_main`. A branch whose tip is that head is kept, as choice 4 of plan 0.11.0 says. When the read fails, the sweep keeps every branch in this run with `KEPT branch <b> cannot read`, the same text as other failed reads. This fails closed.
 - #948: the branch pass calls `assess_run`, not the cached `assess`, right before it deletes a branch.
 - #949: a refusal after the patch was read back names the patch in its `KEPT` line (`patch kept: <file>`). The patch stays on disk, as in the other keep paths.
-- #951: `say` keeps its rule (a newline becomes a space). An `ARCHIVED` line for a path with a newline names the patch file, which has no newline. The header of `cleanup.sh` says so.
+- #951: `say` keeps its rule (a newline becomes a space). `arch_file` replaces each control byte (newline included) in the folder name with `_`, so the patch name has no newline and every `ARCHIVED`, dry-run and `patch kept` line names a file that exists. The header of `cleanup.sh` says so.
 - #705: a break check of a case that cannot run alone with the change gives `not-run` with the cause `case cannot run alone`. This adds a seventh cause to the list in `agents/verifier.md`, `verifyPrompt` and SKILL.md step 2. The full-file run counts as `fails-without-change` only when the eval's own case ran in it and failed.
-- #596: the fixer stops with `planConflict` only when two plan statements cannot both hold. A small change outside the Touches line is reported in the answer as a deviation, not a stop.
-- #939: on a retry of the bot answer, a remote head that extends the pinned head with commits of the dead attempt is the expected head. The answer then reports `codeChanged: true`, so the bot check runs.
+- #596: the fixer and the reviewer stop for a plan conflict only when two plan statements cannot both hold, not when a Touches line is merely incomplete. A small change outside the Touches line goes in the `deviations` field of the fix answer, with a reason. The round loop adds it to `pr.deviations`, so the next reviewer rules on it and the PR body lists it, as for the implementer.
+- #939: on a retry of the bot answer, a remote head that extends the pinned head with commits of the dead attempt is the expected head, when the pinned head is an ancestor of it and the agent's own login made every extra commit. The agent checks out that remote head and goes on from it, and the answer reports `codeChanged: true`, so the bot check runs. The answer prompt, the `RETRY` note (for the bot answer only) and `agents/bot-answerer.md` state this in the same words.
 
 ## Rules for every PR
 
@@ -63,9 +63,9 @@ Why two waves: each wave holds one sweep batch with its own functions of `cleanu
 | --- | --- | --- | --- | --- | --- | --- |
 | `scripts/cleanup.sh` | `sweep_worktree`, `sweep_archive`, `has_ignored`, header | | | `sweep_branch`, `sweep_main` | `sweep_tmp_one` | |
 | `test/cleanup-sweep.test.mjs` | new cases | | | `build()`, new cases | `GIT_ENV`, list-write case, new case | |
-| `workflows/run-wave.js` | | init block, `call()` RETRY note | | | | `verifyPrompt`, `fixPrompt` |
+| `workflows/run-wave.js` | | init block, `call()` RETRY note, `answerPrompt` step 1 | | | | `verifyPrompt`, `fixPrompt`, `reviewPrompt`, FIX schema, round loop |
 | `agents/` | | `bot-answerer.md` | | | | `verifier.md`, `fixer.md` |
-| `skills/pr-pipeline/SKILL.md` | | failure table row | | | | step 2 |
+| `skills/pr-pipeline/SKILL.md` | | failure table row | | | | step 2, step 3, row `needs human: plan conflict` |
 | `scripts/land-wave.sh`, `scripts/release.sh` | | | yes | | | |
 
 ## Entries
@@ -78,24 +78,28 @@ Closes #943, #946, #949, #950, #951, #953.
 - #946: the clean removal path calls the autocrlf part of `converted_files` and keeps the worktree with `KEPT ... converted files` when it finds one.
 - #949: the late refusals in `sweep_archive` name the patch file in their `KEPT` text.
 - #950: after `sweep_archive`, and before the forced removal, `sweep_worktree` checks again that nothing changed in 7 days (`recent "$p" 10080`), and keeps the worktree with the patch named when something did.
-- #951: the `ARCHIVED` line names the patch file. The header says that `say` turns a newline in a path into a space.
+- #951: `arch_file` replaces each control byte in the folder name with `_`, so `arch_next` and every line that names the patch (`ARCHIVED`, the dry run, `patch kept`) name a file that exists. The header says that `say` turns a newline in a path into a space.
 - #953: `has_ignored` writes the `-z` output to a temp file and tests it with `[ -s ]`, so an ignored name made only of newlines counts. A new test covers the hidden-changes recheck on the clean path.
 
-**Touches:** `scripts/cleanup.sh` (`sweep_worktree`, `sweep_archive`, `has_ignored`, the header); `test/cleanup-sweep.test.mjs` (new cases only; the cases '--dry-run prints the same lines as a real run', 'an ignored file made during the archive' and 'a folder that becomes a repo during the archive' may change their expected text).
+**Touches:** `scripts/cleanup.sh` (`sweep_worktree`, `sweep_archive`, `has_ignored`, `arch_file`, `arch_next`, the header); `test/cleanup-sweep.test.mjs` (new cases only; the cases '--dry-run prints the same lines as a real run', 'an ignored file made during the archive' and 'a folder that becomes a repo during the archive' may change their expected text).
 
-**Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278.
+**Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278. The case for #951 builds a dirty, aged worktree whose folder name holds a newline, runs the sweep, takes the path after `ARCHIVED` and checks that the file exists.
+
+QA: read-only. Precondition: the real checkout holds an aged `wf_` worktree of a merged PR, made by hand if none exists. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` on the real checkout with an unwritable archive folder (`AGENT_PR_PIPELINE_HOME` set to a read-only folder), then with a writable one. Report each line. Expected: the first run prints `KEPT ... cannot archive` and no `REMOVED`, the second prints `ARCHIVED <file>` and `REMOVED`, and nothing is deleted or written. A QA whose precondition does not hold is reported as not run.
 
 ### WB: the workflow and the bot answer
 
 Closes #938, #939, #958.
 
 - #958: the init block of `run-wave.js` keeps each `KEPT ... not listed` line of `cleanup.sh init` and adds it to `warnings` (declared before the init block).
-- #939: the `RETRY` note that `call()` adds for the bot answer says that a remote head which extends the pinned head with commits of the dead attempt is the expected head, and the answer reports `codeChanged: true`. `agents/bot-answerer.md` gets the same rule.
+- #939: `answerPrompt` step 1, the `RETRY` note that `call()` adds for the `botAnswer` role only, and `agents/bot-answerer.md` state one rule in the same words. A remote head that extends the pinned head is the expected head when `git merge-base --is-ancestor <pinned> <remote head>` holds and every extra commit is by the agent's own login (`gh api user`). The agent checks out that remote head, so its next push is a fast-forward, and the answer reports `codeChanged: true`. Any other remote head is `headMoved`, as before.
 - #938: the row `bot answer: head moved` of the SKILL.md failure table says to remove `answer` and `headSha` from the item, then rerun with `skipImpl: true`.
 
-**Touches:** `workflows/run-wave.js` (the init block after `cleanupReady`, the `warnings` declaration, the `RETRY` text in `call()`); `agents/bot-answerer.md`; `skills/pr-pipeline/SKILL.md` (that one row of the failure table); `test/sim-pipeline.mjs` (a new block of cases).
+**Touches:** `workflows/run-wave.js` (the init block after `cleanupReady`, the `warnings` declaration, the `RETRY` text in `call()`, `answerPrompt` step 1); `agents/bot-answerer.md`; `skills/pr-pipeline/SKILL.md` (that one row of the failure table); `test/sim-pipeline.mjs` (a new block of cases).
 
-**Acceptance:** `node test/sim-pipeline.mjs` passes, with a case where `init` prints a `KEPT ... not listed` line and the result's `warnings` holds it, and a case where a bot answer retry after its own push reaches the bot check.
+**Acceptance:** `node test/sim-pipeline.mjs` passes, with a case where `init` prints a `KEPT ... not listed` line and the result's `warnings` holds it, and a case where a bot answer retry after its own push reaches the bot check. In that case the fake `botAnswer` returns `headMoved: true` on the retry unless the retry prompt holds the new rule text, so it fails on badc278 and when the `RETRY` change is removed. `node --test test/wave-prompts.test.mjs` also passes, with a case that reads `answerPrompt`, the `botAnswer` retry prompt and `agents/bot-answerer.md` and checks that each holds the ancestor check and the own-login rule.
+
+QA: run the real step read-only. Precondition: `alfhen/pipeline-dogfood` has a scratch docs wave, and its list file can be made unwritable by hand. Run one real `run-wave` with `sweep: "dry-run"` and report `result.warnings`. Expected: a `KEPT ... not listed` line from `init` is in `warnings`. Then print the `answerPrompt` of a real bot-answer item and check that step 1 holds the rule. A QA whose precondition does not hold is reported as not run.
 
 ### LR: land and release
 
@@ -109,6 +113,8 @@ Closes #124, #543, #894.
 
 **Acceptance:** `node --test test/land.test.mjs test/release.test.mjs` passes, with a late-queue case and the two trigger cases of #124, each failing on badc278.
 
+QA: read-only. Precondition: the repo has a workflow file with an `on:` line, and one merged PR to land. Run `release.sh --dry-run alfhen/agent-pr-pipeline 0.11.1` and report the trigger check result. Then run `land-wave.sh` on the merged PR and report the output. Expected: the dry run reaches the same verdict as a hand read of the `on:` line, and the land run reports the PR as merged with no wait. A QA whose precondition does not hold is reported as not run.
+
 ### SB: the branch pass of the sweep
 
 Closes #944, #945, #948.
@@ -120,6 +126,8 @@ Closes #944, #945, #948.
 **Touches:** `scripts/cleanup.sh` (`sweep_branch`, `sweep_main`); `test/cleanup-sweep.test.mjs` (`build()` for the new default-head read, new cases; the cases 'a branch whose tip is the default head' and the all-reads-fail loop may change).
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278.
+
+QA: read-only. Precondition: the real checkout holds a local branch made by hand from a merged PR head, and the default branch is readable on GitHub. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run`, then again with `gh` made to fail (a `PATH` with a failing `gh`). Report each line. Expected: the first run keeps a branch whose tip is the default head and prints `REMOVED branch` for the hand-made one, the second prints `KEPT branch <b> cannot read` for every branch, and no branch is deleted. A QA whose precondition does not hold is reported as not run.
 
 ### SC: temp folders and the test harness
 
@@ -133,16 +141,20 @@ Closes #952, #956, #957.
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with a dry-run case for a listed child named `open-1` that fails on badc278.
 
+QA: read-only. Precondition: the real temp folder holds a listed child named `open-1` made by hand, with the list entry aged by `touch`. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` and report each line. Expected: the dry run prints what a real run would print for it, and nothing is deleted. A QA whose precondition does not hold is reported as not run.
+
 ### PW: prompt wording of the verifier and the fixer
 
 Closes #596, #705.
 
 - #705: `agents/verifier.md`, `verifyPrompt` and SKILL.md step 2 say that the full-file run counts as `fails-without-change` only when the eval's own case ran in it and failed. A case that cannot run alone with the change gives `not-run` with the cause `case cannot run alone`.
-- #596: `fixPrompt` step 3 and `agents/fixer.md` say to return `planConflict` only when two plan statements cannot both hold. A small change outside the Touches line goes into the answer as a deviation.
+- #596: `fixPrompt` step 3, the `stopOnConflict` sentence of `reviewPrompt`, SKILL.md step 3 with the row `needs human: plan conflict`, and `agents/fixer.md` state one rule: stop with `planConflict` or a `plan conflict:` title only when two plan statements cannot both hold. A small change outside the Touches line goes in a new `deviations` field of the FIX schema. `fixPrompt` passes `deviations` true to `fixedEvalsText`, the round loop appends `fix.deviations` to `pr.deviations`, and the next reviewer rules on each one, as for the implementer.
 
-**Touches:** `workflows/run-wave.js` (`verifyPrompt`, `fixPrompt` step 3); `agents/verifier.md`; `agents/fixer.md`; `skills/pr-pipeline/SKILL.md` (step 2, the break-check sentences); `test/break-check-rule.test.mjs` (the cause list case); `test/wave-prompts.test.mjs` (new cases).
+**Touches:** `workflows/run-wave.js` (`verifyPrompt`, `fixPrompt` step 3 and its `fixedEvalsText` call, the `stopOnConflict` sentence of `reviewPrompt`, the FIX schema, the round loop where `fix` is read); `agents/verifier.md`; `agents/fixer.md`; `skills/pr-pipeline/SKILL.md` (step 2, the break-check sentences; step 3, the plan-conflict sentence; the row `needs human: plan conflict`); `test/sim-pipeline.mjs` (a new block with one case for the fixer deviation); `test/break-check-rule.test.mjs` (the cause list case); `test/wave-prompts.test.mjs` (new cases).
 
-**Acceptance:** `node --test test/break-check-rule.test.mjs test/wave-prompts.test.mjs` passes, with cases that read the new rules and fail on badc278.
+**Acceptance:** `node --test test/break-check-rule.test.mjs test/wave-prompts.test.mjs` passes, with cases that read the new rules and fail on badc278. One case checks that no review or fix prompt of a code PR names a plain change outside the Touches line as a plan conflict and that the FIX schema lists `deviations`. `node test/sim-pipeline.mjs` passes, with a case where a fix answer holds a deviation and the next review prompt lists it.
+
+QA: read-only. Precondition: a scratch docs wave of `alfhen/pipeline-dogfood` with one eval. Print the verify prompt, the fix prompt and the review prompt from one real `run-wave` and report them. Expected: each holds the new rule text and none holds the old Touches-line stop. A QA whose precondition does not hold is reported as not run.
 
 ## After the waves
 
