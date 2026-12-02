@@ -432,9 +432,11 @@ sweep_tmp_one() {
     [ "$name" != "$MARK" ] || continue
     if [ -d "$e" ] && [ ! -L "$e" ] && [ -e "$e/.git" ]; then subs+=("$e")
     elif [ -f "$e" ] && [ ! -L "$e" ]; then files+=("$e")
+    elif [ "$DRY" = 1 ] && case "$DRY_GONE" in *$'\n'"$e"$'\n'*) true ;; *) false ;; esac; then :
     else keep "holds files the pipeline did not make"; return 1; fi
   done
-  if [ "$DRY" = 1 ]; then say "REMOVED $d"; return 0; fi
+  # A dry run removes nothing, so a listed child it reported as removed must not still count as a plain sub-folder of its parent.
+  if [ "$DRY" = 1 ]; then DRY_GONE="$DRY_GONE$d"$'\n'; say "REMOVED $d"; return 0; fi
   # The marker goes before rmdir, which fails on a folder that still holds it. A copy keeps its mtime for the restore. It lives in the home
   # folder, not in TMPDIR, which can point inside the folder that is about to be deleted.
   copy=$(mktemp "$(tmp_list).mark.XXXXXX" 2>/dev/null) && case "$copy" in "$d"/*) false ;; esac && touch -r "$d/$MARK" "$copy" || { rm -f "$copy"; keep "cannot save the marker"; return 1; }
@@ -453,6 +455,7 @@ sweep_tmp_one() {
 sweep_tmp() {
   local list line seen nl changed=0
   local -a keepl=()
+  DRY_GONE=$'\n'
   list=$(tmp_list)
   [ -f "$list" ] || return 0
   seen=$'\n'

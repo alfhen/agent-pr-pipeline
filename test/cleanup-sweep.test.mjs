@@ -1056,6 +1056,19 @@ test('sweep keeps a listed old folder with a plain sub-folder, until it is gone,
   assertRemoved(r2, n1); assert.ok(!existsSync(n1)); assertNotListed(t, n1)
 })
 
+test('sweep --dry-run and the real run agree when a listed child comes before its listed parent', () => {
+  const t = build(); const s = oldSibling(t)
+  const par = join(t.dir, 'tf', 'par'); mkdirSync(par, { recursive: true })
+  const kid = join(par, 'kid')
+  assert.match(run(t, ['init', par]).out, /^MARKED /); mkdirSync(kid)
+  for (const d of [par, kid]) { if (d === kid) assert.match(run(t, ['init', d]).out, /^MARKED /); must(d, 'init', '-q', 'clone'); ageAll(d, 8 * DAY) }
+  writeFileSync(listFile(t), `${s}\n${kid}\n${par}\n`)
+  const dry = sweep(t, { args: ['--dry-run'] })
+  assertRemoved(dry, kid); assertRemoved(dry, par)
+  const real = sweep(t)
+  assert.equal(real.out, dry.out)
+  assert.ok(!existsSync(par))
+})
 test('sweep removes a listed folder in the state a finished wave leaves it', () => {
   const t = build(); const s = oldSibling(t)
   const d = join(t.dir, 'tf', 'wave'); mkdirSync(d, { recursive: true })
