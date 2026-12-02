@@ -33,7 +33,7 @@ Taken by the driving session, inside this plan (say before the merge to change o
 - #949: a refusal after the patch was read back names the patch in its `KEPT` line (`patch kept: <file>`). The patch stays on disk, as in the other keep paths.
 - #951: `say` keeps its rule (a newline becomes a space). `arch_file` replaces each control byte (newline included) in the folder name with `_`, so the patch name has no newline and every `ARCHIVED`, dry-run and `patch kept` line names a file that exists. The header of `cleanup.sh` says so.
 - #705: a break check of a case that cannot run alone with the change gives `not-run` with the cause `case cannot run alone`. This adds a seventh cause to the list in `agents/verifier.md`, `verifyPrompt` and SKILL.md step 2. The full-file run counts as `fails-without-change` only when the eval's own case ran in it and failed.
-- #939: on a retry of the bot answer, a remote head that extends the pinned head with commits of the dead attempt is the expected head, when the pinned head is an ancestor of it and the agent's own login made every extra commit. The agent checks out that remote head and goes on from it, and the answer reports `codeChanged: true`, so the bot check runs. The answer prompt, the `RETRY` note (for the bot answer only) and `agents/bot-answerer.md` state this in the same words.
+- #939: on a retry of the bot answer, a remote head that extends the pinned head with commits of the dead attempt is the expected head, when the pinned head is an ancestor of it and the agent's own login made every extra commit. The agent checks out that remote head and goes on from it, and the answer reports `codeChanged: true`, so the bot check runs. The answer prompt, the `RETRY` note (for the bot answer only), `agents/bot-answerer.md`, the SKILL.md step 10 paragraph that starts "The answer agent works on the pinned head" and the expected-head text of the SKILL.md row `bot answer: head moved` state this in the same words.
 
 ## Rules for every PR
 
@@ -66,7 +66,7 @@ Why two waves: each wave holds one sweep batch with its own functions of `cleanu
 | `test/wave-prompts.test.mjs` | | new cases | | | | new cases |
 | `workflows/run-wave.js` | | init block, `call()` RETRY note, `answerPrompt` step 1 | | | | `verifyPrompt` |
 | `agents/` | | `bot-answerer.md` | | | | `verifier.md` |
-| `skills/pr-pipeline/SKILL.md` | | failure table row | | | | step 2 |
+| `skills/pr-pipeline/SKILL.md` | | failure table row, step 10 expected-head paragraph | | | | step 2 |
 | `scripts/land-wave.sh`, `scripts/release.sh` | | | yes | | | |
 
 ## Entries
@@ -93,10 +93,10 @@ QA: read-only. Precondition: the real checkout holds a `wf_` worktree of a merge
 Closes #938, #939, #958.
 
 - #958: the init block of `run-wave.js` keeps each `KEPT ... not listed` line of `cleanup.sh init` and adds it to `warnings` (declared before the init block).
-- #939: `answerPrompt` step 1, the `RETRY` note that `call()` adds for the `botAnswer` role only, and `agents/bot-answerer.md` state one rule in the same words. A remote head that extends the pinned head is the expected head when `git merge-base --is-ancestor <pinned> <remote head>` holds and every extra commit is by the agent's own login (`gh api user`). The agent checks out that remote head, so its next push is a fast-forward, and the answer reports `codeChanged: true`. Any other remote head is `headMoved`, as before.
+- #939: `answerPrompt` step 1, the `RETRY` note that `call()` adds for the `botAnswer` role only, `agents/bot-answerer.md`, the SKILL.md step 10 paragraph that starts "The answer agent works on the pinned head" and the expected-head text of the row `bot answer: head moved` state one rule in the same words. A remote head that extends the pinned head is the expected head when `git merge-base --is-ancestor <pinned> <remote head>` holds and every extra commit is by the agent's own login (`gh api user`). The agent checks out that remote head, so its next push is a fast-forward, and the answer reports `codeChanged: true`. Any other remote head is `headMoved`, as before.
 - #938: the row `bot answer: head moved` of the SKILL.md failure table says to remove `answer` and `headSha` from the item, then rerun with `skipImpl: true`.
 
-**Touches:** `workflows/run-wave.js` (the init block after `cleanupReady`, the `warnings` declaration, the `RETRY` text in `call()`, `answerPrompt` step 1); `agents/bot-answerer.md`; `skills/pr-pipeline/SKILL.md` (that one row of the failure table); `test/sim-pipeline.mjs` (a new block of cases); `test/wave-prompts.test.mjs` (new cases).
+**Touches:** `workflows/run-wave.js` (the init block after `cleanupReady`, the `warnings` declaration, the `RETRY` text in `call()`, `answerPrompt` step 1); `agents/bot-answerer.md`; `skills/pr-pipeline/SKILL.md` (the row `bot answer: head moved` of the failure table, and the step 10 paragraph that starts "The answer agent works on the pinned head"); `test/sim-pipeline.mjs` (a new block of cases); `test/wave-prompts.test.mjs` (new cases).
 
 **Acceptance:** `node test/sim-pipeline.mjs` passes, with a case where `init` prints a `KEPT ... not listed` line and the result's `warnings` holds it, and a case where a bot answer retry after its own push reaches the bot check. In that case the fake `botAnswer` returns `headMoved: true` on the retry unless the retry prompt holds the new rule text, so it fails on badc278 and when the `RETRY` change is removed. `node --test test/wave-prompts.test.mjs` also passes, with a case that reads `answerPrompt`, the `botAnswer` retry prompt and `agents/bot-answerer.md` and checks that each holds the ancestor check and the own-login rule.
 
@@ -114,7 +114,7 @@ Closes #124, #543, #894.
 
 **Acceptance:** `node --test test/land.test.mjs test/release.test.mjs` passes, with a late-queue case and the two trigger cases of #124, each failing on badc278.
 
-QA: read-only. Precondition: the repo has a workflow file with an `on:` line, and one merged PR to land. Run `release.sh --dry-run alfhen/agent-pr-pipeline 0.11.1` and report the trigger check result. Then run `land-wave.sh` on the merged PR and report the output. Expected: the dry run reaches the same verdict as a hand read of the `on:` line, and the land run reports the PR as merged with no wait. A QA whose precondition does not hold is reported as not run.
+QA: read-only, for #124 only. Precondition: a scratch copy of `scripts/release.sh` can read a local workflow folder through a fake `gh` (as `test/release.test.mjs` does), with two workflow files: one whose `on:` line ends with a `# release` comment, and one with `on: { workflow_dispatch: { inputs: { release: {} } } }`. Run the dry run on each and report the trigger line. Expected: `MISSING: no workflow has a release or tag trigger` for both. #543 and #894 are reported as not run: only a real flaky check or a run queued after the last poll reaches the changed code, and a read-only QA cannot make one. The unit cases of the Acceptance line cover them.
 
 ### SB: the branch pass of the sweep
 
@@ -142,7 +142,7 @@ Closes #952, #956, #957.
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with a dry-run case for a listed child named `open-1` that fails on badc278.
 
-QA: read-only. Precondition: the real temp folder holds a listed child named `open-1` made by hand, with the list entry aged by `touch`. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` and report each line. Expected: the dry run prints what a real run would print for it, and nothing is deleted. A QA whose precondition does not hold is reported as not run.
+QA: read-only. Precondition: `AGENT_PR_PIPELINE_HOME` is set to a new folder, so the real list is not touched. A marked parent folder holds a marked child folder `open-1`. Both are listed in `<home>/tmp-folders.txt`, the child on the first line, and every file in both is older than 7 days (`touch -t`). Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` and report each line. Expected: `REMOVED <child>`, then `REMOVED <parent>`, and no `KEPT <parent> ... open-1 folder` line. Nothing is deleted. A QA whose precondition does not hold is reported as not run.
 
 ### PW: the break-check rule of the verifier
 
