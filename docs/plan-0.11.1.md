@@ -64,7 +64,7 @@ Why two waves: each wave holds one sweep batch with its own functions of `cleanu
 | `scripts/cleanup.sh` | `sweep_worktree`, `sweep_archive`, `has_ignored`, header | | | `sweep_branch`, `sweep_main` | `sweep_tmp_one` | |
 | `test/cleanup-sweep.test.mjs` | new cases | | | `build()`, new cases | `GIT_ENV`, list-write case, new case | |
 | `test/wave-prompts.test.mjs` | | new cases | | | | new cases |
-| `workflows/run-wave.js` | | init block, `call()` RETRY note, `answerPrompt` step 1 | | | | `verifyPrompt`, `fixPrompt`, `reviewPrompt`, FIX schema, round loop |
+| `workflows/run-wave.js` | | init block, `call()` RETRY note, `answerPrompt` step 1 | | | | `verifyPrompt`, `fixPrompt`, `reviewPrompt` (stop sentence and deviation sentence), FIX schema, round loop |
 | `agents/` | | `bot-answerer.md` | | | | `verifier.md`, `fixer.md`, `reviewer.md` |
 | `skills/pr-pipeline/SKILL.md` | | failure table row | | | | step 1 deviation sentence, step 2, step 3, row `needs human: plan conflict` |
 | `scripts/land-wave.sh`, `scripts/release.sh` | | | yes | | | |
