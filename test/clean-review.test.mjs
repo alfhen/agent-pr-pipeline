@@ -59,7 +59,7 @@ const run = (fx, { scripts = join(root, 'scripts'), script = 'merge-pr.sh', args
   put(`${P}__pulls__${pr}__comments.json`, fx.comments)
   put(`${P}__issues__${pr}__comments.json`, fx.issueComments)
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home, FAKE_GH_FIXTURES: fxd, FAKE_GH_LOG: join(dir, 'log'), PIPELINE_TEST_FAST: '1' }
-  delete env.CLAUDECODE; delete env.BOT_LOGINS
+  delete env.CLAUDECODE; delete env.AGENT_PR_PIPELINE_AGENT; delete env.BOT_LOGINS; env.PIPELINE_TEST_TERMINAL = '1'
   const argv = script === 'merge-pr.sh' ? [join(scripts, script), ...args, 'o/r', String(pr), head, 'feat/x'] : [join(scripts, script), 'o/r', String(pr)]
   const r = spawnSync('bash', argv, { env, encoding: 'utf8' })
   let log = ''

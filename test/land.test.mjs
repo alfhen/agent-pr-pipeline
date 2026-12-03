@@ -18,7 +18,7 @@ const fixture = (name) => readFileSync(join(FX, name), 'utf8')
 
 const run = (s, script, args, env = {}, scripts = join(root, 'scripts')) => {
   const e = { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1', ...env }
-  delete e.CLAUDECODE
+  delete e.CLAUDECODE; delete e.AGENT_PR_PIPELINE_AGENT; e.PIPELINE_TEST_TERMINAL = '1'
   const r = spawnSync('bash', [join(scripts, script), ...args], { env: e, encoding: 'utf8' })
   const log = existsSync(s.log) ? readFileSync(s.log, 'utf8').split('\n').filter(Boolean) : []
   return { code: r.status, out: r.stdout + r.stderr, log }
