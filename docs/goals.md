@@ -15,7 +15,7 @@ A Claude Code plugin that builds a release as small PRs, each checked by separat
 
 ## Non-goals
 
-- **Other agent tools.** It works only with Claude Code, for now.
+- **Other agent tools of its own.** It is built for Claude Code. Another workflow host, such as Gossamr's agent harness, may run it through the `script()` hook and the `AGENT_PR_PIPELINE_AGENT` marker, but the pipeline keeps no code for any one other tool.
 - **A product for other people.** It isn't one.
 - **Replacing CI or the review bots.** It doesn't do that.
 - **A hosted service.** It isn't one.
