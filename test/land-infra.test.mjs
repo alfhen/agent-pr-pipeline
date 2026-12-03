@@ -19,7 +19,7 @@ const readJson = (s, name) => JSON.parse(readFileSync(join(s.fx, name), 'utf8'))
 
 const run = (s, args = ['o/r', `7:${SHA}`]) => {
   const e = { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1' }
-  delete e.CLAUDECODE
+  delete e.CLAUDECODE; delete e.AGENT_PR_PIPELINE_AGENT
   const r = spawnSync('bash', [join(root, 'scripts/land-wave.sh'), ...args], { env: e, encoding: 'utf8' })
   const log = existsSync(s.log) ? readFileSync(s.log, 'utf8').split('\n').filter(Boolean) : []
   return { code: r.status, out: r.stdout + r.stderr, log }

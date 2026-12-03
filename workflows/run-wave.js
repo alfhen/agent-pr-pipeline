@@ -26,6 +26,9 @@ export const meta = {
 // The version of the plugin that holds this script; a test keeps it equal to .claude-plugin/plugin.json.
 const VERSION = '0.11.0'
 const A = args || {}
+// A host that can run a command itself, with no model, offers script(); Claude Code's Workflow tool does not, and there each
+// script step goes to a pipeline-io agent. typeof, because a name the host does not define would throw.
+const SCRIPT = typeof script === 'function' ? script : null
 const REPO = A.repo
 const TMP = A.tmp
 const PLAN = A.plan
@@ -1231,8 +1234,14 @@ const readIo = (text, { large = false } = {}) => {
 const fenceFor = text => '`'.repeat(Math.max(3, ...(text.match(/`+/g) || []).map(r => r.length + 1)))
 // The only place that builds a pipeline-io command. opts: { phase, role, large, write: { path, text } }.
 // With write, the agent first writes the text to the path (the Write tool), then runs the command.
+// A host's script() gets the same command and file, and returns what the command printed (stdout and stderr), which readIo reads as it
+// reads an agent's answer. A null or undefined return is a failed call, as a dead agent is.
 async function ioCall(pr, label, script, args, opts = {}) {
   const command = `PIPELINE_IO_TMP=${shq(TMP)} bash ${PLUGIN_ROOT}/scripts/io.sh ${script} ${args}`
+  if (SCRIPT) {
+    const text = await SCRIPT({ command, label, phase: opts.phase || ROLES[opts.role || 'io'].phase, ...(opts.write ? { write: { path: opts.write.path, text: opts.write.text } } : {}) })
+    return text == null ? null : readIo(text, { large: !!opts.large })
+  }
   const fence = opts.write ? fenceFor(opts.write.text) : ''
   const prompt = `Task: ${opts.write ? 'write one file, run one command' : 'run one command'} and return everything it printed, exactly as printed.
 Plugin folder: ${PLUGIN_ROOT}. Run scripts only from this folder, never from a clone of ${REPO}.

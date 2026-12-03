@@ -16,6 +16,8 @@ globalThis.Date = class extends RealDate { constructor(...a) { if (!a.length) th
 globalThis.Date.now = Date.now
 assert.doesNotMatch(src, /Date\.now\(|Math\.random\(|new Date\(\)/, 'run-wave.js uses a call the runtime forbids')
 const run = new Function('args', 'agent', 'parallel', 'log', `return (async () => { ${src} })()`)
+// The same script under a host that offers script(), the fifth global.
+const runHosted = new Function('args', 'agent', 'parallel', 'log', 'script', `return (async () => { ${src} })()`)
 
 let calls = []
 let preflight
@@ -93,6 +95,9 @@ let versionAnswer = { exitCode: 0, output: 'OK' }
 let roleCalls = []
 let roleProbes = null
 let roleIoAnswer = { exitCode: 0, output: 'ROLES SAME' }
+// The hook cases compare two runs whose parallel PRs interleave in another order, so there a PR's number comes from its id.
+let numberById = false
+const numberOf = id => { const i = PRS.findIndex(p => p.id === id); return i >= 0 ? 500 + i : 600 + [...id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 300, 0) }
 const agentRaw = async (prompt, o) => {
   const entry = { label: o.label, model: o.model, effort: o.effort, agentType: o.agentType, isolation: o.isolation, prompt }
   timeline.push(o.label)
@@ -209,7 +214,7 @@ const agentRaw = async (prompt, o) => {
   if (o.label.startsWith('review')) return { summary: 's', findings: id === 'P1' || ['QS', 'QY'].includes(id) || (id === 'QF' && round === '1') ? [{ severity: 'major', title: 'x', detail: 'd', file: 'src/secret/area.ts' }] : [{ severity: 'minor', title: 'm', detail: 'd' }] }
   if (o.label.endsWith('#body')) return { updated: true }
   if (o.label.startsWith('open') && land.blocked.has(id)) return { blocked: true, blockedReason: 'permission denied: gh pr create', commands: ['gh pr create -R o/r --head b1 --title "t"'] }
-  if (o.label.startsWith('open')) return { prNumber: 100 + calls.length, prUrl: 'u', issuesCreated: id === 'C2' ? ['https://github.com/o/r/issues/21'] : [] }
+  if (o.label.startsWith('open')) return { prNumber: numberById ? numberOf(id) : 100 + calls.length, prUrl: 'u', issuesCreated: id === 'C2' ? ['https://github.com/o/r/issues/21'] : [] }
   if (o.label.startsWith('botwait')) return id === 'C1' && failWait ? null : { approvedBy: ['the-waiter-says-so'], openComments: ['C2', 'L1', 'B1', 'W1'].includes(id) || land.waitOpen.has(id) ? 2 : 0 }
   if (o.label.startsWith('botanswer')) land.answered.add(id)
   if (o.label.startsWith('botanswer')) return { codeChanged: id !== 'W1', headSha: 'sha-answer-' + id, closesIssues: id === 'C2' ? [21] : [], notes: 'anchored the regex', worktree: wt(o) }
@@ -232,6 +237,17 @@ const agent = async (prompt, o) => {
 const parallel = async thunks => Promise.all(thunks.map(t => t().catch(() => null)))
 let logs = []
 const log = m => { logs.push(m) }
+// A host's script(): it runs the command itself, so here the fake answers it under the same label, from a prompt that holds only
+// the command and the file, and the hook returns the printed text. hostDown makes it fail as a host that could not run it.
+let hostCalls = []
+const hostDown = new Set()
+const hostScript = async o => {
+  hostCalls.push(o)
+  if (hostDown.has(o.label)) return null
+  const fence = o.write ? '`'.repeat(Math.max(3, ...(o.write.text.match(/`+/g) || []).map(r => r.length + 1))) : ''
+  const out = await agent(`Command: \`${o.command}\`\n${o.write ? `File: ${o.write.path}\n${fence}\n${o.write.text}\n${fence}\n` : ''}`, { label: o.label, phase: o.phase, agentType: 'host:script' })
+  return out == null ? null : out.output
+}
 
 const PRS = [
   { id: 'E1', title: 't', branch: 'b5' },
@@ -256,7 +272,7 @@ const base = { evals: false, repo: 'o/r', tmp: '/x', plan: 'docs/p.md', architec
 const GOOD = { ok: true, exists: true, goals: 3, nonGoals: 2, missing: [] }
 let lastResult
 const MAIN_DENYLIST = ['o', 'r', 'o/r', 'https://github.com/o/r', 'src/billing/invoice.ts', 'README.md', 'src/secret/area.ts', 'billing/invoice.ts', 'secret/area.ts', ...PRS.map(p => p.branch)]
-const simulate = async (args, pre = GOOD) => {
+const simulate = async (args, pre = GOOD, hosted = false) => {
   calls = []
   cleanupCalls = []
   versionCalls = []
@@ -264,7 +280,8 @@ const simulate = async (args, pre = GOOD) => {
   timeline = []
   logs = []
   preflight = pre
-  const out = await run(args, agent, parallel, log)
+  hostCalls = []
+  const out = await (hosted ? runHosted(args, agent, parallel, log, hostScript) : run(args, agent, parallel, log))
   lastResult = out
   return Object.fromEntries(out.prs.map(r => [r.id, r]))
 }
@@ -7978,3 +7995,68 @@ await check('the sweep call exactly once in a resume, an answer run, a land fix,
     assert.deepEqual(x.result.sweep, SWEEP_LINES, kind)
   }
 })
+
+// The script() hook: a host that offers it runs every pipeline-io step itself, and the wave decides the same.
+const hostedPair = async (args, setUp = () => {}) => {
+  numberById = true
+  try {
+    setUp()
+    const plain = { prs: await simulate(args), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline] }
+    setUp()
+    const hosted = { prs: await simulate(args, GOOD, true), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline], host: [...hostCalls] }
+    return { plain, hosted }
+  } finally { numberById = false }
+}
+const commandOf = prompt => /^Command: `(.*)`$/m.exec(prompt)[1]
+await check('with no script() hook, every script step goes to a pipeline-io agent and the hook is never called', async () => {
+  await simulate(base)
+  assert.equal(hostCalls.length, 0)
+  const io = [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls].filter(c => c.label.startsWith('io:'))
+  assert.ok(io.length > 10, `${io.length} script steps`)
+  assert.ok(io.every(c => c.agentType === 'agent-pr-pipeline:pipeline-io'), 'every script step is a pipeline-io agent')
+  assert.ok(lastResult.agentCounts['pipeline-io'] > 0)
+})
+await check('a host with script() runs every script step itself, with the same command, and the wave ends the same', async () => {
+  const { plain, hosted } = await hostedPair(base)
+  assert.deepEqual(hosted.prs, plain.prs)
+  assert.deepEqual(hosted.result.warnings, plain.result.warnings)
+  assert.ok(!hosted.calls.some(c => c.agentType === 'agent-pr-pipeline:pipeline-io'), 'no pipeline-io agent under the hook')
+  assert.equal(hosted.result.agentCounts['pipeline-io'], undefined)
+  const { 'pipeline-io': _, ...rest } = plain.result.agentCounts
+  assert.deepEqual(hosted.result.agentCounts, rest)
+  assert.deepEqual([...hosted.timeline].sort(), [...plain.timeline].sort())
+  const plainIo = plain.calls.filter(c => c.agentType === 'agent-pr-pipeline:pipeline-io')
+  assert.deepEqual(hosted.host.map(h => h.label).sort(), plainIo.map(c => c.label).sort())
+  for (const h of hosted.host) {
+    const twin = plainIo.find(c => c.label === h.label)
+    assert.equal(h.command, commandOf(twin.prompt), h.label)
+    assert.match(h.command, /^PIPELINE_IO_TMP=\S+ bash \/plug\/scripts\/io\.sh [a-z-]+\.sh /, h.label)
+    assert.equal(typeof h.phase, 'string', h.label)
+  }
+})
+await check('a quick fix under script() hands the host the brief file to write, as pipeline-io is told to', async () => {
+  TRIAGES.QHK = triage('build', 'M', 'medium')
+  const args = { ...quickBase, prs: [{ id: 'QHK', quick: { issue: 41 }, branch: 'fix/QHK' }] }
+  // The fake keeps a brief the first run posted; each run of the pair starts with none.
+  const { plain, hosted } = await hostedPair(args, () => { delete briefs.QHK })
+  delete briefs.QHK
+  assert.deepEqual(hosted.prs, plain.prs)
+  const put = hosted.host.find(h => h.label === 'io:QHK#put')
+  assert.ok(put && put.write, 'the put step carries its file')
+  const twin = plain.calls.find(c => c.label === 'io:QHK#put')
+  assert.equal(put.write.text, putText(twin.prompt))
+  assert.ok(twin.prompt.includes(`File: ${put.write.path}\n`))
+})
+await check('a script() that returns nothing fails the step as a dead pipeline-io agent does', async () => {
+  land.gateDown.add('C1')
+  try {
+    const { plain } = await hostedPair({ ...base, prs: only('C1') })
+    assert.equal(plain.prs.C1.landWhy, 'gate check failed: pipeline-io failed')
+    land.gateDown.clear()
+    hostDown.add('io:C1#gate')
+    const { hosted } = await hostedPair({ ...base, prs: only('C1') })
+    assert.deepEqual(hosted.prs, plain.prs)
+    assert.ok(hosted.host.some(h => h.label === 'io:C1#gate'))
+  } finally { land.gateDown.clear(); hostDown.clear() }
+})
+
