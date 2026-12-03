@@ -8005,7 +8005,6 @@ await check('the sweep call exactly once in a resume, an answer run, a land fix,
   }
 })
 
-<<<<<<< HEAD
 // WB: init warnings are kept, and the bot answer retry knows its own commits.
 const wbKept = 'KEPT /x not listed: cannot write /h/tmp-folders.txt'
 await check('an init line KEPT not listed is kept in the warnings', async () => {
@@ -8027,7 +8026,8 @@ await check('a bot answer retry after its own push reaches the bot check', async
   assert.equal(seen.length, 2)
   assert.ok(rwLabels().some(l => l === 'test:AN#bots1' || l === 'verify:AN#bots1'), rwLabels().join(' '))
   assert.doesNotMatch(x.reason || '', /head moved/)
-=======
+})
+
 // The agentPrPipelineScript() hook: a host that offers it runs every pipeline-io step itself, and the wave decides the same.
 const hostedPair = async (args, setUp = () => {}) => {
   numberById = true
@@ -8108,5 +8108,4 @@ await check('a script step that throws or returns nothing once is logged and tri
     assert.equal(hosted.host.filter(h => h.label === 'io:C1#gate').length, 2, mode)
     assert.ok(hosted.logs.includes(`io:C1#gate: script step died (${why}), retrying once`), mode)
   }
->>>>>>> origin/HEAD
 })
