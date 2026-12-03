@@ -139,7 +139,7 @@ Closes #944, #945, #948.
 **Invariants:**
 
 - The sweep never deletes a branch whose tip differs from the tip `assess_run` assessed.
-- The sweep never deletes a branch that a worktree has checked out at the worktree check, which runs right before the delete. A checkout that runs after that check and before `update-ref -d` is not prevented. `update-ref -d` also removes the branch's own reflog, so the commits can be found again only through other reflogs, such as `HEAD` of that worktree, if those still hold them.
+- The sweep never deletes a branch that a worktree has checked out at the worktree check, which runs right before the delete. A checkout that runs after that check and before `update-ref -d` is not prevented. `update-ref -d` also removes the branch's own reflog, so recovery of the commits is not guaranteed.
 - The sweep never deletes a branch at the default head on GitHub as `sweep_main` read it at the start of the sweep, and deletes no branch when that head cannot be read. A head that moves on GitHub after that read is not seen until the next sweep.
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278.
