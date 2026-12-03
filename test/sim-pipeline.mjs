@@ -7978,3 +7978,26 @@ await check('the sweep call exactly once in a resume, an answer run, a land fix,
     assert.deepEqual(x.result.sweep, SWEEP_LINES, kind)
   }
 })
+
+// WB: init warnings are kept, and the bot answer retry knows its own commits.
+const wbKept = 'KEPT /x not listed: cannot write /h/tmp-folders.txt'
+await check('an init line KEPT not listed is kept in the warnings', async () => {
+  const x = await hookedOut(only('C1'), (p, o) => o.label === 'io:wave#cleanupinit' ? ioWrap(o.label, { exitCode: 0, output: `MARKED /x\n${wbKept}` }) : undefined)
+  assert.deepEqual(x.warnings, [wbKept])
+  const y = await hookedOut(only('C1'), (p, o) => o.label === 'io:wave#cleanupinit' ? ioWrap(o.label, { exitCode: 0, output: 'MARKED /x' }) : undefined)
+  assert.deepEqual(y.warnings, [])
+})
+await check('a bot answer retry after its own push reaches the bot check', async () => {
+  const seen = []
+  const wbOwn = t => /--is-ancestor/.test(t) && /gh api user/.test(t) && /Pipeline-Answer/.test(t) && /check out[^.]*remote head|git checkout[^.\n`]*origin\//i.test(t)
+  const hook = rwHook()
+  const x = (await hookedOut([rwItem()], (p, o) => {
+    if (o.label !== 'botanswer:AN') return hook(p, o)
+    seen.push(p)
+    if (seen.length === 1) return null
+    return wbOwn(p.slice(seen[0].length)) ? hook(p, o) : { headMoved: true, newHead: RW_H2, expectedHead: RW_H, codeChanged: false, notes: 'n', worktree: '/wt/AN' }
+  }, { botWaitMinutes: 0 })).prs[0]
+  assert.equal(seen.length, 2)
+  assert.ok(rwLabels().some(l => l === 'test:AN#bots1' || l === 'verify:AN#bots1'), rwLabels().join(' '))
+  assert.doesNotMatch(x.reason || '', /head moved/)
+})
