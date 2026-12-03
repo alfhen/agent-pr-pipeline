@@ -162,6 +162,15 @@ test('release: a first-level release key in a flow mapping or after a comment st
   }
 })
 
+test('release: a quoted first-level release key in block form counts', () => {
+  for (const key of ['"release"', "'release'"]) {
+    const r = release(setup({ workflow: withOn(`on:\n  ${key}:\n    types: [published]`) }), '--dry-run')
+    assert.equal(r.code, 0, `${key}\n${r.out}`)
+    assert.match(r.out, /runs on a release or a tag/)
+  }
+  refused(release(setup({ workflow: withOn('on:\n  "releases":\n    types: [published]') })), NO_TRIGGER)
+})
+
 test('release: a flow key that only starts with release is not a trigger', () => {
   refused(release(setup({ workflow: withOn('on: { releases: {} }') })), NO_TRIGGER)
 })

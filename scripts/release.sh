@@ -67,6 +67,7 @@ else
       /^[^ \t#]/ { f = 0 }
       f && /^[ \t]*(#|$)/ { next }
       f { match($0, /^[ \t]*/); ind = RLENGTH; key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*:.*/, "", key)
+        if (key ~ /^"[^"]*"$/ || key ~ /^\047[^\047]*\047$/) key = substr(key, 2, length(key) - 2)
         if (base < 0) base = ind
         if (ind == base) { top = key; second = -1; if (key == "release") hit = 1 }
         else if (ind > base && top == "push") { if (second < 0) second = ind; if (ind == second && key == "tags") hit = 1 } }
