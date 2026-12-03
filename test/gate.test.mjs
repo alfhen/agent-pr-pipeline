@@ -58,6 +58,9 @@ const setup = ({ files = 'clean', settings = 'repo', merging = true, scripts = f
 const run = (s, script, args, env = {}) => {
   const e = { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1', ...env }
   if (env.CLAUDECODE === undefined) delete e.CLAUDECODE
+  if (env.AGENT_PR_PIPELINE_AGENT === undefined) delete e.AGENT_PR_PIPELINE_AGENT
+  // The maintainer's terminal, unless a case says otherwise: spawnSync gives the script no terminal.
+  if (env.PIPELINE_TEST_TERMINAL === undefined) e.PIPELINE_TEST_TERMINAL = '1'
   const r = spawnSync('bash', [join(s.scriptDir, script), ...args], { env: e, encoding: 'utf8' })
   const log = existsSync(s.log) ? readFileSync(s.log, 'utf8').split('\n').filter(Boolean) : []
   return { code: r.status, out: r.stdout + r.stderr, log }
@@ -206,7 +209,74 @@ test('merge-pr: an agent with no --auto on a clean PR is refused after the gate 
   assert.equal(merges(r).length, 0)
 })
 
-test('merge-pr: without CLAUDECODE and without --auto the gate does not run', () => {
+// Another agent host sets AGENT_PR_PIPELINE_AGENT, not CLAUDECODE; its shells must be held to the same rule.
+const OTHER_HOST = { AGENT_PR_PIPELINE_AGENT: '1' }
+
+test('merge-pr: under another agent host, no flag on a gated PR is refused by the gate', () => {
+  const r = run(setup({ files: 'gated' }), 'merge-pr.sh', ['o/r', '7', SHA, 'feat/x'], OTHER_HOST)
+  assert.equal(r.code, 7)
+  assert.match(r.out, /the gate holds it/)
+  assert.equal(merges(r).length, 0)
+})
+
+test('merge-pr: under another agent host, no --auto on a clean PR is refused after the gate ran', () => {
+  const r = run(setup({ files: 'clean' }), 'merge-pr.sh', ['o/r', '7', SHA, 'feat/x'], OTHER_HOST)
+  assert.equal(r.code, 8)
+  assert.match(r.out, /needs --auto/)
+  assert.equal(gateRan(r), true)
+  assert.equal(merges(r).length, 0)
+})
+
+test('merge-pr: under another agent host, --auto on a clean PR merges after the gate', () => {
+  const r = run(setup({ files: 'clean' }), 'merge-pr.sh', ['--auto', 'o/r', '7', SHA, 'feat/x'], OTHER_HOST)
+  assert.equal(r.code, 0, r.out)
+  assert.equal(gateRan(r), true)
+  assert.equal(merges(r).length, 1)
+})
+
+test('merge-pr: under another agent host, --person on a gated PR skips only the gate', () => {
+  const r = run(setup({ files: 'gated' }), 'merge-pr.sh', ['--person', 'o/r', '7', SHA, 'feat/x'], OTHER_HOST)
+  assert.equal(r.code, 0, r.out)
+  assert.equal(gateRan(r), false)
+  assert.equal(merges(r).length, 1)
+})
+
+// A call with no terminal and no marker, as from a host that sets none: it counts as an agent's.
+const NO_TERMINAL = { PIPELINE_TEST_TERMINAL: '' }
+
+test('merge-pr: with no terminal and no marker, no flag on a gated PR is refused by the gate', () => {
+  const r = run(setup({ files: 'gated' }), 'merge-pr.sh', ['o/r', '7', SHA, 'feat/x'], NO_TERMINAL)
+  assert.equal(r.code, 7)
+  assert.match(r.out, /the gate holds it/)
+  assert.equal(merges(r).length, 0)
+})
+
+test('merge-pr: with no terminal and no marker, no --auto on a clean PR is refused after the gate ran and says why', () => {
+  const r = run(setup({ files: 'clean' }), 'merge-pr.sh', ['o/r', '7', SHA, 'feat/x'], NO_TERMINAL)
+  assert.equal(r.code, 8)
+  assert.match(r.out, /needs --auto.*a call not from a terminal counts as an agent's/)
+  assert.equal(gateRan(r), true)
+  assert.equal(merges(r).length, 0)
+})
+
+test('merge-pr: with no terminal, --auto on a clean PR and --person on a gated PR still merge', () => {
+  const auto = run(setup({ files: 'clean' }), 'merge-pr.sh', ['--auto', 'o/r', '7', SHA, 'feat/x'], NO_TERMINAL)
+  assert.equal(auto.code, 0, auto.out)
+  assert.equal(gateRan(auto), true)
+  assert.equal(merges(auto).length, 1)
+  const person = run(setup({ files: 'gated' }), 'merge-pr.sh', ['--person', 'o/r', '7', SHA, 'feat/x'], NO_TERMINAL)
+  assert.equal(person.code, 0, person.out)
+  assert.equal(gateRan(person), false)
+  assert.equal(merges(person).length, 1)
+})
+
+test('merge-pr: in a terminal, CLAUDECODE still makes it an agent merge', () => {
+  const r = run(setup({ files: 'gated' }), 'merge-pr.sh', ['o/r', '7', SHA, 'feat/x'], { CLAUDECODE: '1', PIPELINE_TEST_TERMINAL: '1' })
+  assert.equal(r.code, 7)
+  assert.equal(merges(r).length, 0)
+})
+
+test('merge-pr: in a terminal without CLAUDECODE and without --auto the gate does not run', () => {
   const r = run(setup({ files: 'gated' }), 'merge-pr.sh', ['o/r', '7', SHA, 'feat/x'])
   assert.equal(gateRan(r), false)
   assert.equal(r.code, 0)
