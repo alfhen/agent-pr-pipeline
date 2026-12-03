@@ -23,7 +23,7 @@ Taken by the maintainer on 2026-12-02:
 - #385 is closed: only the version PR runs `manifest.sh --write`, and `release.sh` already refuses a manifest that does not match the tree.
 - #947 is closed: `canon` now fails for a path with a trailing newline, so `wt_check` keeps the worktree.
 - #124, #938, #952 and #957 are below the bar but small, and they are fixed.
-- #943: the dry run of the sweep checks that the archive folder can be made, and prints the `KEPT ... cannot archive` line of a real run when it cannot. Then it adds no worktree to `GONE`, so the branch pass does not predict a `REMOVED branch` line either.
+- #943: the dry run of the sweep checks the permissions the archive folder needs, and prints the `KEPT ... cannot archive` line of a real run when it cannot. Then it adds no worktree to `GONE`, so the branch pass does not predict a `REMOVED branch` line either. A failure that only a write shows, such as a full disk, is not predicted.
 - #946: the clean removal path runs the same autocrlf check as the dirty path, and keeps the worktree with `KEPT ... converted files` when it finds a file that Git would convert.
 
 Taken by the driving session, inside this plan (say before the merge to change one):
