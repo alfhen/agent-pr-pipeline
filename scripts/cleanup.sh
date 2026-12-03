@@ -9,7 +9,7 @@
 # A worktree is removed without --force, and its branch is deleted with -D only after its head commit is on GitHub:
 # PRs land by squash merge, so git branch -d never succeeds for a writer's branch.
 # sweep cleans the wf_ and agent- worktrees and the local branches of the repo that <folder> belongs to (any folder of it, a session
-# worktree included). It prints REMOVED, KEPT <why>, ARCHIVED <patch> or REMOTE, reads GitHub only through gh-read.sh, makes no
+# worktree included). A newline in a path prints as a space (say). It prints REMOVED, KEPT <why>, ARCHIVED <patch> or REMOTE, reads GitHub only through gh-read.sh, makes no
 # write call, and deletes no remote branch. --dry-run changes nothing and prints the same lines, except that a dirty worktree prints
 # ARCHIVED <path> (dry run: not written), a prediction: the real run may print KEPT after its snapshot, read-back and rechecks.
 # --force is used only in the archive path of sweep: a dirty worktree whose head is done is removed after a patch of its changes is
@@ -164,9 +164,13 @@ nested_repo() {
 }
 # has_ignored: 0 when the worktree has an ignored file. A failed read counts as having one, so the worktree stays.
 has_ignored() {
-  local out
-  out=$(git -C "$1" ls-files --others --ignored --exclude-standard -z 2>/dev/null) || return 0
-  [ -n "$out" ]
+  local f rc
+  f=$(mktemp) || return 0
+  # A file keeps the -z bytes: command substitution would drop a name made only of newlines, and the NUL bytes with it.
+  git -C "$1" ls-files --others --ignored --exclude-standard -z >"$f" 2>/dev/null || { rm -f "$f"; return 0; }
+  [ -s "$f" ]; rc=$?
+  rm -f "$f"
+  return "$rc"
 }
 # dirty_submodule: 0 when a tracked submodule has any change. It asks git about each gitlink path as a literal, so a path with spaces or
 # quotes needs no parsing of the status text.
@@ -210,7 +214,7 @@ hidden_changes() {
   out=$(git -C "$1" ls-files -v 2>/dev/null) || return 0
   printf '%s\n' "$out" | grep -q '^[a-zS] '
 }
-# converted_files: 0 when a changed or untracked file has an attribute that makes Git convert its content.
+# converted_files: 0 when a tracked or untracked file has an attribute that makes Git convert its content.
 converted_files() {
   local found ac rc lst recs
   # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back. The exit status
@@ -225,7 +229,8 @@ converted_files() {
   fi
   # Each read goes to a file so that a failed read keeps the worktree: a pipe would hide the exit status and treat "no records" as "no conversion".
   lst=$(mktemp) || return 0; recs=$(mktemp) || { rm -f "$lst"; return 0; }
-  if git -C "$1" diff --name-only --no-renames -z HEAD >"$lst" 2>/dev/null &&
+  # Every tracked file is read, not only the changed ones: a lossy clean filter makes a file look clean while its bytes differ from the commit.
+  if git -C "$1" ls-files -z >"$lst" 2>/dev/null &&
      git -C "$1" ls-files -z --others --exclude-standard >>"$lst" 2>/dev/null &&
      git -C "$1" check-attr --stdin -z filter working-tree-encoding text eol crlf ident <"$lst" >"$recs" 2>/dev/null; then
     # crlf is the legacy name of text and eol: crlf=input converts like eol=lf.
@@ -258,9 +263,19 @@ snapshot() { # $1 worktree, $2 index file. Prints the tree id of the working tre
 wt_status() { GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1; }
 arch_dir() { echo "$(pipeline_home)/archive/${R//\//-}"; }
 arch_file() { # $1 worktree path, $2 number: the patch name of the nth try
-  local f="$(arch_dir)/${1##*/}-$(date +%Y-%m-%d)"
+  local name=${1##*/} f
+  # A control byte in the folder name would give a file name that the printed line cannot show.
+  name=${name//[[:cntrl:]]/_}
+  f="$(arch_dir)/$name-$(date +%Y-%m-%d)"
   [ "$2" -gt 1 ] && f="$f-$2"
   echo "$f.patch"
+}
+# arch_dir_ok: 0 when mkdir -p of arch_dir would work by permissions: the nearest path that exists (a dangling link counts as existing) is a
+# folder that is writable and searchable.
+arch_dir_ok() {
+  local q; q=$(arch_dir)
+  while [ ! -e "$q" ] && [ ! -L "$q" ]; do q=$(dirname "$q"); done
+  [ -d "$q" ] && [ -w "$q" ] && [ -x "$q" ]
 }
 arch_next() { local n=1; while [ -e "$(arch_file "$1" "$n")" ] || [ -L "$(arch_file "$1" "$n")" ]; do n=$((n + 1)); done; arch_file "$1" "$n"; }
 
@@ -294,9 +309,9 @@ sweep_archive() {
   # The status is read first, so an edit between the two reads changes the snapshot and is caught by the compare below.
   st2=$(wt_status "$p"); tree3=$(snapshot "$p" "$t/i3")
   rm -rf "$t"
-  if nested_repo "$p"; then AR_WHY="nested repo"; return 1; fi
-  if has_ignored "$p"; then AR_WHY="ignored files"; return 1; fi
-  if own_git_state "$p" || wt_refs "$p"; then AR_WHY="submodules or worktree refs"; return 1; fi
+  if nested_repo "$p"; then AR_WHY="nested repo (patch kept: $f)"; return 1; fi
+  if has_ignored "$p"; then AR_WHY="ignored files (patch kept: $f)"; return 1; fi
+  if own_git_state "$p" || wt_refs "$p"; then AR_WHY="submodules or worktree refs (patch kept: $f)"; return 1; fi
   if [ -z "$tree3" ] || [ "$tree3" != "$tree1" ] || [ "$st2" != "$st" ]; then AR_WHY="changed during archive (patch kept: $f)"; return 1; fi
   AR_PATH=$f
 }
@@ -333,6 +348,7 @@ sweep_worktree() {
   out=$(git -C "$MAIN" rev-list $out --not "$sha" --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
   if [ -z "$st" ]; then
+    converted_files "$p" && { keep "converted files"; return 0; }
     if [ "$DRY" != 1 ]; then
       # The GitHub reads above take time. A file or a commit made meanwhile would be lost by the removal, which git does not stop for an
       # ignored file or an unchanged tree.
@@ -344,11 +360,14 @@ sweep_worktree() {
     fi
   else
     if [ "$DRY" = 1 ]; then
+      arch_dir_ok || { keep "cannot archive: cannot make $(arch_dir)"; return 0; }
       say "ARCHIVED $(arch_next "$p") (dry run: not written)"
     else
       sweep_archive "$p" "$st" || { keep "$AR_WHY"; return 0; }
       # An empty commit leaves the tree and status as they were, so the archive checks do not see it.
       [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" = "$sha" ] || { keep "head moved (patch kept: $AR_PATH)"; return 0; }
+      # The checks above ran before the GitHub reads and the archive, so an edit made since then is not in them.
+      if recent "$p" 10080; then keep "changed in the last 7 days (patch kept: $AR_PATH)"; return 0; fi
       say "ARCHIVED $AR_PATH"
       out=$(git -C "$MAIN" worktree remove --force "$p" 2>&1) || { keep "git worktree remove refused: $(echo "$out" | head -n 1)"; return 0; }
     fi

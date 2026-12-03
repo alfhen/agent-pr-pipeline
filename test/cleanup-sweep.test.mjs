@@ -1148,3 +1148,159 @@ test('sweep --dry-run prints the lines of the real run and changes no folder and
   assert.equal(real.out, dry.out)
   assert.ok(!existsSync(s)); assertNotListed(t, gone); assert.ok(existsSync(join(unlisted, 'clone')) && existsSync(fresh) && existsSync(join(open, 'open-P1')))
 })
+
+// ---- 0.11.1 SA: the worktree pass ----
+const stripDry = lines => lines.map(l => l.replace(/ \(dry run: not written\)$/, ''))
+const assertNoRemoval = (r, w) => {
+  assert.ok(!hasLine(r, /^ARCHIVED/), r.out)
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED branch ${esc(w.branch)}$`)), r.out)
+  assert.ok(existsSync(w.path))
+}
+
+for (const state of ['a', 'b', 'c', 'd', 'e']) {
+  test(`a dry run keeps a dirty worktree when the archive folder cannot be made (home state ${state})`, () => {
+    const ok = (flag, p) => spawnSync('test', [flag, p]).status === 0
+    const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+    const a = join(t.home, 'archive')
+    if (state === 'a') { chmodSync(t.home, 0o555); assert.ok(!ok('-w', t.home)) }
+    if (state === 'b') { writeFileSync(a, 'x'); assert.ok(statSync(a).isFile()) }
+    if (state === 'c') { symlinkSync(join(t.dir, 'nowhere'), a); assert.ok(ok('-L', a)); assert.equal(existsSync(a), false) }
+    if (state === 'd') { writeFileSync(join(t.dir, 'afile'), 'x'); symlinkSync(join(t.dir, 'afile'), a); assert.ok(ok('-L', a)); assert.ok(statSync(a).isFile()) }
+    if (state === 'e') { chmodSync(t.home, 0o655); assert.ok(!ok('-x', t.home)); assert.ok(ok('-w', t.home)) }
+    let r
+    try { r = sweep(t, { args: ['--dry-run'] }) } finally { chmodSync(t.home, 0o755) }
+    assertKept(r, w.path, 'cannot archive'); assertNoRemoval(r, w)
+  })
+}
+test('a file that blocks the archive folder gives the same lines in a dry run and a real run', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  writeFileSync(join(t.home, 'archive'), 'x'); assert.ok(statSync(join(t.home, 'archive')).isFile())
+  const dry = sweep(t, { args: ['--dry-run'] }); const real = sweep(t)
+  assert.deepEqual(stripDry(dry.lines), real.lines)
+  assertKept(real, w.path, 'cannot archive')
+  assert.ok(real.lines.includes('KEPT branch worktree-wf_x-1 checked out'), real.out)
+  assertNoRemoval(dry, w); assertNoRemoval(real, w)
+})
+test('a dry run with a writable home and no archive folder predicts the archive and the removal', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  assert.equal(existsSync(join(t.home, 'archive')), false)
+  assert.equal(spawnSync('test', ['-w', t.home]).status, 0); assert.equal(spawnSync('test', ['-x', t.home]).status, 0)
+  const r = sweep(t, { args: ['--dry-run'] })
+  assert.ok(hasLine(r, /^ARCHIVED .* \(dry run: not written\)$/), r.out)
+  assertRemoved(r, w.path)
+  assert.ok(r.lines.includes('REMOVED branch worktree-wf_x-1'), r.out)
+  assert.equal(existsSync(join(t.home, 'archive')), false); assert.ok(existsSync(w.path))
+})
+
+const lossy = t => {
+  writeFileSync(join(t.repo, '.gitattributes'), '*.lossy filter=lossy\n'); writeFileSync(join(t.repo, 'f.lossy'), 'keep\n')
+  must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'lossy'); must(t.repo, 'push', '-q', 'origin', 'main')
+  must(t.repo, 'config', 'filter.lossy.clean', "sed '/SECRET/d'"); must(t.repo, 'config', 'core.autocrlf', 'false')
+  const w = t.doneWt('wf_x-1')
+  writeFileSync(join(w.path, 'f.lossy'), 'keep\nSECRET\n'); must(w.path, 'add', 'f.lossy')
+  return w
+}
+test('a clean worktree with a lossy clean filter or core.autocrlf input is kept with converted files', () => {
+  const t = build(); const w = lossy(t); ageAll(w.path, 8 * DAY)
+  assert.equal(must(w.path, 'status', '--porcelain'), ''); assert.equal(must(w.path, 'check-attr', 'filter', 'f.lossy'), 'f.lossy: filter: lossy')
+  for (const args of [['--dry-run'], []]) {
+    const r = sweep(t, { args }); assertKept(r, w.path, 'converted files')
+    assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+  }
+  assert.ok(existsSync(w.path)); assert.equal(readFileSync(join(w.path, 'f.lossy'), 'utf8'), 'keep\nSECRET\n')
+  const t2 = build(); must(t2.repo, 'config', 'core.autocrlf', 'input')
+  const w2 = t2.doneWt('wf_x-1'); writeFileSync(join(w2.path, 'work'), 'work\r\n'); must(w2.path, 'add', 'work'); ageAll(w2.path, 8 * DAY)
+  assert.equal(must(w2.path, 'status', '--porcelain'), '')
+  for (const args of [['--dry-run'], []]) {
+    const r = sweep(t2, { args }); assertKept(r, w2.path, 'converted files')
+    assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w2.path)}`)), r.out)
+  }
+  assert.ok(existsSync(w2.path))
+})
+test('a dirty worktree whose only converting file looks clean is kept with converted files and gets no patch', () => {
+  const t = build(); const w = lossy(t)
+  writeFileSync(join(w.path, 'work'), 'edited\n'); ageAll(w.path, 8 * DAY)
+  assert.equal(must(w.path, 'status', '--porcelain'), 'M work')
+  const r = sweep(t)
+  assertKept(r, w.path, 'converted files')
+  assert.ok(!hasLine(r, /^ARCHIVED/) && !hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+  assert.equal(archived(t).length, 0); assert.equal(readFileSync(join(w.path, 'f.lossy'), 'utf8'), 'keep\nSECRET\n')
+})
+
+test('a refusal after the read-back names the kept patch, and the patch exists', () => {
+  const runs = []
+  {
+    const t = build()
+    writeFileSync(join(t.repo, '.gitignore'), '.env\n'); must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', 'ignore'); must(t.repo, 'push', '-q', 'origin', 'main')
+    const w = t.doneWt('wf_x-1'); dirty(w)
+    runs.push([t, w, { FAKE_GIT_MODE: 'onapply', FAKE_GIT_ACTION: 'ignore', FAKE_GIT_FILE: join(w.path, '.env') }])
+  }
+  {
+    const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+    mkdirSync(join(w.path, 'later')); writeFileSync(join(w.path, 'later/f'), 'f'); ageAll(w.path, 8 * DAY)
+    runs.push([t, w, { FAKE_GIT_MODE: 'onapply', FAKE_GIT_ACTION: 'repo', FAKE_GIT_FILE: join(w.path, 'later') }])
+  }
+  {
+    const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+    runs.push([t, w, { FAKE_GIT_MODE: 'onapply', FAKE_GIT_ACTION: 'wtref', FAKE_GIT_FILE: w.path }])
+  }
+  for (const [t, w, env] of runs) {
+    const r = sweep(t, { env: { ...fakeGit(t), ...env } })
+    const files = archived(t); assert.equal(files.length, 1, r.out)
+    assert.ok(r.lines.some(l => l.startsWith(`KEPT ${w.path} `) && l.includes(`patch kept: ${files[0]}`)), r.out)
+    assert.ok(existsSync(files[0])); assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+  }
+})
+test('an edit after the 7-day check and before the forced removal keeps the worktree and names the patch', () => {
+  const t = build(); const w = t.doneWt('wf_x-1'); dirty(w)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'edit', FAKE_GIT_FILE: join(w.path, 'work') } })
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+  assert.ok(existsSync(w.path)); assert.ok(readFileSync(join(w.path, 'work'), 'utf8').includes('more'))
+  const files = archived(t); assert.equal(files.length, 1); assert.ok(existsSync(files[0]))
+  assert.ok(r.lines.some(l => l.startsWith(`KEPT ${w.path} `) && l.includes(`patch kept: ${files[0]}`)), r.out)
+})
+test('a control byte in the folder name gives a patch name with an underscore, and the lines name a file that exists', () => {
+  const name = p => p.split('/').pop()
+  const t = build(); const w = t.doneWt('wf_a\nb', { branch: '' }); dirty(w); assert.ok(w.path.includes('\n'))
+  const dry = sweep(t, { args: ['--dry-run'] }); const real = sweep(t)
+  const P = real.lines.find(l => l.startsWith('ARCHIVED ')).slice(9)
+  const D = dry.lines.find(l => l.startsWith('ARCHIVED ')).slice(9).replace(' (dry run: not written)', '')
+  assert.ok(existsSync(P)); assert.ok(name(P).startsWith('wf_a_b-')); assert.ok(!/[\x00-\x1f]/.test(name(P))); assert.equal(D, P)
+  const t2 = build(); const w2 = t2.doneWt('wf_a\tb', { branch: '' }); dirty(w2)
+  const r2 = sweep(t2); const P2 = r2.lines.find(l => l.startsWith('ARCHIVED ')).slice(9)
+  assert.ok(name(P2).startsWith('wf_a_b-')); assert.ok(existsSync(P2))
+  const t3 = build(); const w3 = t3.doneWt('wf_a\nb', { branch: '' }); dirty(w3)
+  const r3 = sweep(t3, { env: { ...fakeGit(t3), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'commit', FAKE_GIT_FILE: w3.path } })
+  const m = r3.lines.map(l => /patch kept: (.*)\)$/.exec(l)).find(Boolean)
+  assert.ok(m, r3.out); assert.ok(existsSync(m[1]))
+})
+test('the header of cleanup.sh says that a newline in a path prints as a space', () => {
+  const head = readFileSync(join(root, 'scripts/cleanup.sh'), 'utf8').split(/^usage\(\)/m)[0]
+  assert.ok(head.split('\n').some(l => /newline/i.test(l) && /space/i.test(l)))
+})
+test('an ignored file whose name is only a newline keeps a clean worktree', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  appendFileSync(join(t.repo, '.git/info/exclude'), '?\n'); writeFileSync(join(w.path, '\n'), 'secret\n'); ageAll(w.path, 8 * DAY)
+  const ls = spawnSync('git', ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { cwd: w.path, encoding: 'utf8' })
+  assert.equal(ls.status, 0); assert.equal(ls.stdout, '\n\0'); assert.equal(must(w.path, 'status', '--porcelain'), '')
+  const r = sweep(t)
+  assertKept(r, w.path, 'ignored files')
+  assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out); assert.equal(readFileSync(join(w.path, '\n'), 'utf8'), 'secret\n')
+})
+test('a skip-worktree edit made after the early checks of a clean worktree keeps it with hidden changes', () => {
+  const t = build(); const w = t.doneWt('wf_x-1')
+  const d = join(t.dir, 'hidegit'); mkdirSync(d)
+  writeFileSync(join(d, 'git'), `#!/bin/bash
+if [[ " $* " == *" rev-list "* ]] && [ ! -e "${join(t.dir, 'hide-done')}" ]; then
+  : > "${join(t.dir, 'hide-done')}"
+  "$REAL_GIT" -C "${w.path}" update-index --skip-worktree work
+  echo 'hidden' > "${join(w.path, 'work')}"
+fi
+exec "$REAL_GIT" "$@"
+`)
+  chmodSync(join(d, 'git'), 0o755)
+  const r = sweep(t, { env: { PATHPRE: d, REAL_GIT } })
+  assertKept(r, w.path, 'hidden changes')
+  assert.ok(existsSync(w.path)); assert.equal(readFileSync(join(w.path, 'work'), 'utf8'), 'hidden\n')
+})
