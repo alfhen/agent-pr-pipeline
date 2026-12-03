@@ -42,9 +42,26 @@ else
   for path in $(jq -r '.[] | select(.name | test("\\.ya?ml$")) | .path' <<<"$wf"); do
     text=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$R/contents/$path?ref=refs/heads/$branch" 2>"$errf") || stop "cannot read $path ($(why "$text"))"
     # Only a release key directly under on, or a tags key directly under push, counts: a workflow_dispatch input may share the name.
+    # On the on: line a comment starts at a # outside quotes after a space or tab, and a release word counts only at the top of the flow
+    # value (bare, in a list, or a key of the outer mapping), not inside a nested mapping such as a workflow_dispatch input.
     if awk '
+      function flow_release(line,    i, c, q, tok, tokq, b, k, n, sq, end) {
+        sq = sprintf("%c", 39); n = length(line); q = ""; tok = ""; tokq = 0; b = 0; k = 0
+        for (i = 1; i <= n + 1; i++) {
+          c = i <= n ? substr(line, i, 1) : " "
+          if (q != "") { if (c == q) q = ""; continue }
+          end = (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/))
+          if (!end && (c == "\"" || c == sq)) { q = c; tokq = 1; continue }
+          if (end || c ~ /[][{},: \t]/) {
+            if (tok == "release" && !tokq && ((b == 0 && k <= 1) || (b == 1 && k == 0))) return 1
+            if (end) return 0
+            tok = ""; tokq = 0
+            if (c == "{") b++; else if (c == "[") k++; else if (c == "}") b--; else if (c == "]") k--
+          } else tok = tok c
+        }
+        return 0 }
       /^(on|"on"|true):/ { f = 1; base = -1; top = ""; rest = $0; sub(/^[^:]*:[ \t]*/, "", rest)
-        if (rest ~ /(^|[[{, \t])release($|[]},: \t])/) hit = 1
+        if (flow_release(rest)) hit = 1
         next }
       /^[^ \t#]/ { f = 0 }
       f && /^[ \t]*(#|$)/ { next }
