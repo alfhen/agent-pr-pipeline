@@ -84,6 +84,11 @@ Closes #943, #946, #949, #950, #951, #953.
 
 **Touches:** `scripts/cleanup.sh` (`sweep_worktree`, `sweep_archive`, `has_ignored`, `arch_file`, `arch_next`, the header); `test/cleanup-sweep.test.mjs` (new cases only; the cases '--dry-run prints the same lines as a real run', 'an ignored file made during the archive' and 'a folder that becomes a repo during the archive' may change their expected text).
 
+**Invariants:**
+
+- A dry run never prints `REMOVED <worktree>` for a worktree that a real run would keep.
+- A worktree that holds a file Git would convert is never removed, on the clean path or the dirty path.
+
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278. The case for #951 builds a dirty, aged worktree whose folder name holds a newline, runs the sweep, takes the path after `ARCHIVED` and checks that the file exists.
 
 QA: read-only. Precondition: the real checkout holds a `wf_` worktree of a merged PR, made by hand if none exists. It is dirty (one edited tracked file), and every file and folder in it is older than 7 days (`touch -t`). Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` on the real checkout with `AGENT_PR_PIPELINE_HOME` set to a read-only folder, then set to a new empty writable folder. Report each line. Expected: for that worktree and its branch, the first run prints `KEPT <worktree> ... cannot archive` and no `REMOVED <worktree>` or `REMOVED branch <its branch>` line, the second prints `ARCHIVED <file>` and `REMOVED <worktree>`. Lines for other worktrees and branches are not checked, and nothing is deleted or written. A QA whose precondition does not hold is reported as not run.
@@ -112,9 +117,14 @@ Closes #124, #543, #894.
 
 **Touches:** `scripts/land-wave.sh` (the rerun block of the main loop, `read_failing`); `scripts/release.sh` (the trigger check); `test/land.test.mjs` (`land()`, new cases); `test/release.test.mjs` (new cases).
 
+**Invariants:**
+
+- A head with a pending or queued check is never sent the review request.
+- A first-level `release` key under `on:` is always found as a release trigger.
+
 **Acceptance:** `node --test test/land.test.mjs test/release.test.mjs` passes, with a late-queue case, a case for a head with no runs and no statuses that still reports `WAITING`, a case for #543 that records the pauses of a rerun (a fake `sleep` first on `PATH`) and fails when the wait after `wait_rerun_started` is removed, and the two trigger cases of #124. Each of these fails on badc278. A further case keeps a first-level `release` key in `on: { ... }` found (it passes on badc278 too, so the new rule cannot drop it).
 
-QA: read-only. For #124: precondition, a scratch copy of `scripts/release.sh` can read a local workflow folder through a fake `gh` (as `test/release.test.mjs` does), with three workflow folders of one file each: one whose `on:` line ends with a `# release` comment, one with `on: { workflow_dispatch: { inputs: { release: {} } } }`, and one with `on: { release: {} }`. Run the dry run on each folder and report the trigger line. Expected: `MISSING: no workflow has a release or tag trigger` for the first two, and the trigger found for the third. For #894: precondition, a real open PR of `alfhen/pipeline-dogfood` that is `CONFLICTING`, with every check and status of its head finished and successful, and a checked sha equal to its head. Run `land-wave.sh alfhen/pipeline-dogfood <pr>:<head sha>` and report the output. Expected: `LAND FIX #<pr> state=CONFLICTING failing=[]`, exit 3, no merge and no rerun call. Report it as not run when no such PR exists. #543 is reported as not run: only a rerun reaches the changed wait, and a rerun is a write. The #543 case of the Acceptance line covers it.
+QA: read-only. For #124: precondition, a scratch copy of `scripts/release.sh` can read a local workflow folder through a fake `gh` (as `test/release.test.mjs` does), with three workflow folders of one file each: one whose `on:` line ends with a `# release` comment, one with `on: { workflow_dispatch: { inputs: { release: {} } } }`, and one with `on: { release: {} }`. Run the dry run on each folder and report the trigger line. Expected: `MISSING: no workflow has a release or tag trigger` for the first two, and the trigger found for the third. Then run the same dry run on the real `.github/workflows/` folder of `alfhen/agent-pr-pipeline` at the head of the default branch, read through `gh` without a write. Expected: the trigger of `release.yml` is found. For #894: precondition, a real open PR of `alfhen/pipeline-dogfood` that is `CONFLICTING`, with every check and status of its head finished and successful, and a checked sha equal to its head. Run `land-wave.sh alfhen/pipeline-dogfood <pr>:<head sha>` and report the output. Expected: `LAND FIX #<pr> state=CONFLICTING failing=[]`, exit 3, no merge and no rerun call. Report it as not run when no such PR exists. #543 is reported as not run: only a rerun reaches the changed wait, and a rerun is a write. The #543 case of the Acceptance line covers it.
 
 ### SB: the branch pass of the sweep
 
@@ -126,9 +136,15 @@ Closes #944, #945, #948.
 
 **Touches:** `scripts/cleanup.sh` (`sweep_branch`, `sweep_main`); `test/cleanup-sweep.test.mjs` (`build()` for the new default-head read, new cases; the cases 'a branch whose tip is the default head' and the all-reads-fail loop may change).
 
+**Invariants:**
+
+- The sweep never deletes a branch whose tip differs from the tip `assess_run` assessed.
+- The sweep never deletes a branch that a worktree has checked out.
+- The sweep never deletes a branch at the default head on GitHub, and deletes no branch when that head cannot be read.
+
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278.
 
-QA: read-only. Precondition: the real checkout holds two local branches made by hand and older than 24 hours (made with `GIT_COMMITTER_DATE` set in the past, which the reflog entry also takes, or left for a day): one at the head of a merged PR, one at the head of the default branch on GitHub. The local default branch and its remote-tracking ref both point at an older commit than the default head on GitHub (the old sweep already keeps a branch at either of them), and the QA reports the three SHAs. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` and report each line. Then run it again with a `gh` wrapper first on `PATH` that fails only the read of the default head (`repos/<repo>/commits/<default>`) and passes every other call to the real `gh`. Expected: the first run keeps the branch at the default head and prints `REMOVED branch` for the other, the second prints `KEPT branch <b> cannot read` for both, and no branch is deleted. When a branch cannot be aged, that scenario is reported as not run, and the unit cases cover it. A QA whose precondition does not hold is reported as not run.
+QA: read-only. Precondition: the real checkout holds two local branches made by hand and older than 24 hours (made with `GIT_COMMITTER_DATE` set in the past, which the reflog entry also takes, or left for a day): one at the head of a merged PR, one at the head of the default branch on GitHub. The local default branch and its remote-tracking ref both point at an older commit than the default head on GitHub (the old sweep already keeps a branch at either of them), and the QA reports the three SHAs. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <folder> --dry-run` with `AGENT_PR_PIPELINE_HOME` set to a new scratch folder, and report each line. Then run it again, with the same scratch home and a `gh` wrapper first on `PATH` that fails only the read of the default head (`repos/<repo>/commits/<default>`) and passes every other call to the real `gh`. Expected: the first run keeps the branch at the default head and prints `REMOVED branch` for the other, the second prints `KEPT branch <b> cannot read` for both, and no branch is deleted. When a branch cannot be aged, that scenario is reported as not run, and the unit cases cover it. A QA whose precondition does not hold is reported as not run.
 
 ### SC: temp folders and the test harness
 
