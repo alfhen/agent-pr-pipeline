@@ -119,7 +119,7 @@ Closes #124, #543, #894.
 
 **Invariants:**
 
-- A head with a pending or queued check is never sent the review request.
+- A head with a check that is pending or queued at the last `read_failing` call is never sent the review request. A check that queues after that read is not seen: `request-review.sh` reads no CI state before it posts, and it is outside this entry.
 - A first-level `release` key under `on:` is always found as a release trigger.
 
 **Acceptance:** `node --test test/land.test.mjs test/release.test.mjs` passes, with a late-queue case, a case for a head with no runs and no statuses that still reports `WAITING`, a case for #543 that records the pauses of a rerun (a fake `sleep` first on `PATH`) and fails when the wait after `wait_rerun_started` is removed, and the two trigger cases of #124. Each of these fails on badc278. Two further cases keep a first-level `release` key found: one in `on: { ... }`, and one in `on: { workflow_dispatch: { inputs: { why: { description: "#reason" } } }, release: {} }`, where the `#` is inside quotes. They can pass on badc278 too, so the new rule cannot drop the key.
