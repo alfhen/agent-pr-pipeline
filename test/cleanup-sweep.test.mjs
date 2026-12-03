@@ -1272,7 +1272,7 @@ test('a control byte in the folder name gives a patch name with an underscore, a
   assert.ok(name(P2).startsWith('wf_a_b-')); assert.ok(existsSync(P2))
   const t3 = build(); const w3 = t3.doneWt('wf_a\nb', { branch: '' }); dirty(w3)
   const r3 = sweep(t3, { env: { ...fakeGit(t3), FAKE_GIT_MODE: 'onrevlist', FAKE_GIT_ACTION: 'commit', FAKE_GIT_FILE: w3.path } })
-  const m = r3.lines.map(l => /patch kept: (.*)\)$/.exec(l)).find(Boolean)
+  const m = r3.lines.filter(l => l.startsWith(`KEPT ${w3.path.replace(/\n/g, ' ')} `)).map(l => /patch kept: (.*)\)$/.exec(l)).find(Boolean)
   assert.ok(m, r3.out); assert.ok(existsSync(m[1]))
 })
 test('the header of cleanup.sh says that a newline in a path prints as a space', () => {

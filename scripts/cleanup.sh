@@ -9,12 +9,13 @@
 # A worktree is removed without --force, and its branch is deleted with -D only after its head commit is on GitHub:
 # PRs land by squash merge, so git branch -d never succeeds for a writer's branch.
 # sweep cleans the wf_ and agent- worktrees and the local branches of the repo that <folder> belongs to (any folder of it, a session
-# worktree included). A newline in a path prints as a space (say). It prints REMOVED, KEPT <why>, ARCHIVED <patch> or REMOTE, reads GitHub only through gh-read.sh, makes no
-# write call, and deletes no remote branch. --dry-run changes nothing and prints the same lines, except that a dirty worktree prints
+# worktree included).
+# A newline in a path prints as a space (say). It prints REMOVED, KEPT <why>, ARCHIVED <patch> or REMOTE, reads GitHub only through
+# gh-read.sh, makes no write call, and deletes no remote branch. --dry-run changes nothing and prints the same lines, except that a dirty worktree prints
 # ARCHIVED <path> (dry run: not written), a prediction: the real run may print KEPT after its snapshot, read-back and rechecks.
 # --force is used only in the archive path of sweep: a dirty worktree whose head is done is removed after a patch of its changes is
 # written and read back, and after a fresh snapshot equals the first one. A small window remains after that snapshot: it spans the checks
-# that follow (the temporary folder, nested repos, ignored files, submodule state, worktree refs and HEAD) up to the removal, and an edit
+# that follow (the temporary folder, the 7-day recheck, nested repos, ignored files, submodule state, worktree refs and HEAD) up to the removal, and an edit
 # in it is lost. It is accepted: the worktree had no change for 7 days.
 # sweep also cleans the temp folders that init listed in <home>/tmp-folders.txt. A listed temp folder is removed only when it has the marker,
 # refused says no, nothing in it changed for 7 days and it holds only git checkouts and loose files (the logs and scripts the agents write there). A plain sub-folder or a link keeps it. A write between the 7-day
