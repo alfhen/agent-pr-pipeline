@@ -15,7 +15,7 @@ A Claude Code plugin that builds a release as small PRs, each checked by separat
 
 ## Non-goals
 
-- **Other agent tools.** It works only with Claude Code, for now.
+- **Code for other agent tools.** It is built for Claude Code. Another workflow host may run the workflow only if it gives `agent()`, `parallel()` and `log()` as Claude Code's Workflow tool does, with the plugin's agent types, and gives the agents Claude Code's Bash, Write and Skill tools, because their prompts assume them. It may also give the `agentPrPipelineScript()` hook, and it should set `AGENT_PR_PIPELINE_AGENT` in every shell. The pipeline keeps no code for any one other tool.
 - **A product for other people.** It isn't one.
 - **Replacing CI or the review bots.** It doesn't do that.
 - **A hosted service.** It isn't one.
