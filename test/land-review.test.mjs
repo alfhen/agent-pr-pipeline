@@ -69,6 +69,7 @@ const run = (s, args, env = {}, scripts = join(root, 'scripts')) => {
   const e = { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1', ...env }
   if (!('CLAUDECODE' in env)) delete e.CLAUDECODE
   if (!('AGENT_PR_PIPELINE_AGENT' in env)) delete e.AGENT_PR_PIPELINE_AGENT
+  if (!('PIPELINE_TEST_TERMINAL' in env)) e.PIPELINE_TEST_TERMINAL = '1'
   const r = spawnSync('bash', [join(scripts, 'land-wave.sh'), ...args], { env: e, encoding: 'utf8' })
   const log = existsSync(s.log) ? readFileSync(s.log, 'utf8').split('\n').filter(Boolean) : []
   return { code: r.status, out: r.stdout + r.stderr, log }
@@ -560,7 +561,7 @@ test('merge-pr.sh prints one hint when no bot cleared, and none when one did', (
   const hint = /land-wave\.sh --review|reviewOnRequest/
   const direct = (s) => {
     const e = { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1' }
-    delete e.CLAUDECODE; delete e.AGENT_PR_PIPELINE_AGENT
+    delete e.CLAUDECODE; delete e.AGENT_PR_PIPELINE_AGENT; e.PIPELINE_TEST_TERMINAL = '1'
     const r = spawnSync('bash', [join(root, 'scripts/merge-pr.sh'), 'o/r', '7', S, 'feat/7'], { env: e, encoding: 'utf8' })
     return { code: r.status, lines: (r.stdout + r.stderr).split('\n') }
   }

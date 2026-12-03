@@ -94,7 +94,7 @@ const setup = ({ reviews = [], comments = [], checks = [], suites = null, extra 
 }
 const exec = (s, script, args, env = {}) => {
   const e = { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, FAKE_GH_FIXTURES: s.fx, FAKE_GH_LOG: s.log, PIPELINE_TEST_FAST: '1', ...env }
-  delete e.CLAUDECODE; delete e.AGENT_PR_PIPELINE_AGENT
+  delete e.CLAUDECODE; delete e.AGENT_PR_PIPELINE_AGENT; e.PIPELINE_TEST_TERMINAL = '1'
   if (env.BOT_LOGINS === undefined) delete e.BOT_LOGINS
   const r = spawnSync('bash', [join(root, 'scripts', script), ...args], { env: e, encoding: 'utf8' })
   const log = existsSync(s.log) ? readFileSync(s.log, 'utf8').split('\n').filter(Boolean) : []

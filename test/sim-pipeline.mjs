@@ -16,8 +16,9 @@ globalThis.Date = class extends RealDate { constructor(...a) { if (!a.length) th
 globalThis.Date.now = Date.now
 assert.doesNotMatch(src, /Date\.now\(|Math\.random\(|new Date\(\)/, 'run-wave.js uses a call the runtime forbids')
 const run = new Function('args', 'agent', 'parallel', 'log', `return (async () => { ${src} })()`)
-// The same script under a host that offers script(), the fifth global.
-const runHosted = new Function('args', 'agent', 'parallel', 'log', 'script', `return (async () => { ${src} })()`)
+// The same script under a host that offers agentPrPipelineScript(), and under one whose own script() is for something else.
+const runHosted = new Function('args', 'agent', 'parallel', 'log', 'agentPrPipelineScript', `return (async () => { ${src} })()`)
+const runOtherScript = new Function('args', 'agent', 'parallel', 'log', 'script', `return (async () => { ${src} })()`)
 
 let calls = []
 let preflight
@@ -97,10 +98,13 @@ let roleProbes = null
 let roleIoAnswer = { exitCode: 0, output: 'ROLES SAME' }
 // The hook cases compare two runs whose parallel PRs interleave in another order, so there a PR's number comes from its id.
 let numberById = false
+// A label whose next agent call dies once, as a transport error does.
+const agentDiesOnce = new Set()
 const numberOf = id => { const i = PRS.findIndex(p => p.id === id); return i >= 0 ? 500 + i : 600 + [...id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 300, 0) }
 const agentRaw = async (prompt, o) => {
   const entry = { label: o.label, model: o.model, effort: o.effort, agentType: o.agentType, isolation: o.isolation, prompt }
   timeline.push(o.label)
+  if (agentDiesOnce.delete(o.label)) throw new Error('agent died')
   if (o.label === 'io:wave#version') versionCalls.push(entry)
   else if (o.label.startsWith('roles:wave') || o.label === 'io:wave#roles') roleCalls.push(entry)
   else if (/#cleanup/.test(o.label)) cleanupCalls.push(entry)
@@ -237,13 +241,17 @@ const agent = async (prompt, o) => {
 const parallel = async thunks => Promise.all(thunks.map(t => t().catch(() => null)))
 let logs = []
 const log = m => { logs.push(m) }
-// A host's script(): it runs the command itself, so here the fake answers it under the same label, from a prompt that holds only
-// the command and the file, and the hook returns the printed text. hostDown makes it fail as a host that could not run it.
+// A host's agentPrPipelineScript(): it runs the command itself, so here the fake answers it under the same label, from a prompt that
+// holds only the command and the file, and the hook returns the printed text. hostDown makes every call of a label return null;
+// hostOnce makes the next one throw or return null.
 let hostCalls = []
 const hostDown = new Set()
+const hostOnce = new Map()
 const hostScript = async o => {
   hostCalls.push(o)
   if (hostDown.has(o.label)) return null
+  const once = hostOnce.get(o.label)
+  if (once) { hostOnce.delete(o.label); if (once === 'throw') throw new Error('host could not spawn bash'); return null }
   const fence = o.write ? '`'.repeat(Math.max(3, ...(o.write.text.match(/`+/g) || []).map(r => r.length + 1))) : ''
   const out = await agent(`Command: \`${o.command}\`\n${o.write ? `File: ${o.write.path}\n${fence}\n${o.write.text}\n${fence}\n` : ''}`, { label: o.label, phase: o.phase, agentType: 'host:script' })
   return out == null ? null : out.output
@@ -273,6 +281,7 @@ const GOOD = { ok: true, exists: true, goals: 3, nonGoals: 2, missing: [] }
 let lastResult
 const MAIN_DENYLIST = ['o', 'r', 'o/r', 'https://github.com/o/r', 'src/billing/invoice.ts', 'README.md', 'src/secret/area.ts', 'billing/invoice.ts', 'secret/area.ts', ...PRS.map(p => p.branch)]
 const simulate = async (args, pre = GOOD, hosted = false) => {
+  const runner = hosted === 'other' ? (...a) => runOtherScript(...a, () => { throw new Error('the host\'s own script() was called') }) : hosted ? (...a) => runHosted(...a, hostScript) : run
   calls = []
   cleanupCalls = []
   versionCalls = []
@@ -281,7 +290,7 @@ const simulate = async (args, pre = GOOD, hosted = false) => {
   logs = []
   preflight = pre
   hostCalls = []
-  const out = await (hosted ? runHosted(args, agent, parallel, log, hostScript) : run(args, agent, parallel, log))
+  const out = await runner(args, agent, parallel, log)
   lastResult = out
   return Object.fromEntries(out.prs.map(r => [r.id, r]))
 }
@@ -7996,27 +8005,30 @@ await check('the sweep call exactly once in a resume, an answer run, a land fix,
   }
 })
 
-// The script() hook: a host that offers it runs every pipeline-io step itself, and the wave decides the same.
+// The agentPrPipelineScript() hook: a host that offers it runs every pipeline-io step itself, and the wave decides the same.
 const hostedPair = async (args, setUp = () => {}) => {
   numberById = true
   try {
     setUp()
-    const plain = { prs: await simulate(args), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline] }
+    const plain = { prs: await simulate(args), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline], logs: [...logs] }
     setUp()
-    const hosted = { prs: await simulate(args, GOOD, true), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline], host: [...hostCalls] }
+    const hosted = { prs: await simulate(args, GOOD, true), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline], host: [...hostCalls], logs: [...logs] }
     return { plain, hosted }
   } finally { numberById = false }
 }
 const commandOf = prompt => /^Command: `(.*)`$/m.exec(prompt)[1]
-await check('with no script() hook, every script step goes to a pipeline-io agent and the hook is never called', async () => {
-  await simulate(base)
-  assert.equal(hostCalls.length, 0)
-  const io = [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls].filter(c => c.label.startsWith('io:'))
-  assert.ok(io.length > 10, `${io.length} script steps`)
-  assert.ok(io.every(c => c.agentType === 'agent-pr-pipeline:pipeline-io'), 'every script step is a pipeline-io agent')
-  assert.ok(lastResult.agentCounts['pipeline-io'] > 0)
+await check('with no agentPrPipelineScript() hook, every script step goes to a pipeline-io agent and the hook is never called', async () => {
+  // 'other': a host whose own script() is for something else, which the workflow must never call.
+  for (const host of [false, 'other']) {
+    await simulate(base, GOOD, host)
+    assert.equal(hostCalls.length, 0)
+    const io = [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls].filter(c => c.label.startsWith('io:'))
+    assert.ok(io.length > 10, `${io.length} script steps`)
+    assert.ok(io.every(c => c.agentType === 'agent-pr-pipeline:pipeline-io'), 'every script step is a pipeline-io agent')
+    assert.ok(lastResult.agentCounts['pipeline-io'] > 0)
+  }
 })
-await check('a host with script() runs every script step itself, with the same command, and the wave ends the same', async () => {
+await check('a host with agentPrPipelineScript() runs every script step itself, with the same command, and the wave ends the same', async () => {
   const { plain, hosted } = await hostedPair(base)
   assert.deepEqual(hosted.prs, plain.prs)
   assert.deepEqual(hosted.result.warnings, plain.result.warnings)
@@ -8034,7 +8046,7 @@ await check('a host with script() runs every script step itself, with the same c
     assert.equal(typeof h.phase, 'string', h.label)
   }
 })
-await check('a quick fix under script() hands the host the brief file to write, as pipeline-io is told to', async () => {
+await check('a quick fix under agentPrPipelineScript() hands the host the brief file to write, as pipeline-io is told to', async () => {
   TRIAGES.QHK = triage('build', 'M', 'medium')
   const args = { ...quickBase, prs: [{ id: 'QHK', quick: { issue: 41 }, branch: 'fix/QHK' }] }
   // The fake keeps a brief the first run posted; each run of the pair starts with none.
@@ -8047,7 +8059,7 @@ await check('a quick fix under script() hands the host the brief file to write, 
   assert.equal(put.write.text, putText(twin.prompt))
   assert.ok(twin.prompt.includes(`File: ${put.write.path}\n`))
 })
-await check('a script() that returns nothing fails the step as a dead pipeline-io agent does', async () => {
+await check('a script step that dies twice fails as a pipeline-io agent that dies twice does', async () => {
   land.gateDown.add('C1')
   try {
     const { plain } = await hostedPair({ ...base, prs: only('C1') })
@@ -8056,7 +8068,21 @@ await check('a script() that returns nothing fails the step as a dead pipeline-i
     hostDown.add('io:C1#gate')
     const { hosted } = await hostedPair({ ...base, prs: only('C1') })
     assert.deepEqual(hosted.prs, plain.prs)
-    assert.ok(hosted.host.some(h => h.label === 'io:C1#gate'))
+    assert.equal(hosted.host.filter(h => h.label === 'io:C1#gate').length, 2)
   } finally { land.gateDown.clear(); hostDown.clear() }
 })
-
+await check('a script step that throws or returns nothing once is logged and tried again, as a pipeline-io agent that dies once is', async () => {
+  const args = { ...base, prs: only('C1') }
+  const { plain } = await hostedPair(args, () => agentDiesOnce.add('io:C1#gate'))
+  agentDiesOnce.clear()
+  assert.equal(plain.prs.C1.ready, true)
+  assert.match(plain.prs.C1.land, /:auto$/)
+  assert.ok(plain.logs.some(l => /^io:C1#gate: agent died \(agent died\), retrying once$/.test(l)))
+  for (const [mode, why] of [['throw', 'host could not spawn bash'], ['null', 'no result']]) {
+    const { hosted } = await hostedPair(args, () => hostOnce.set('io:C1#gate', mode))
+    hostOnce.clear()
+    assert.deepEqual(hosted.prs, plain.prs, mode)
+    assert.equal(hosted.host.filter(h => h.label === 'io:C1#gate').length, 2, mode)
+    assert.ok(hosted.logs.includes(`io:C1#gate: script step died (${why}), retrying once`), mode)
+  }
+})

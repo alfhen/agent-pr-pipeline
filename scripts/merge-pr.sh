@@ -5,9 +5,12 @@
 # list of exact logins, default coderabbitai[bot],gitar-bot[bot]) clears bot-approval.jq (four ways: an approval on the head, an approval
 # on an older commit, answered comments on an older commit, or a clean CodeRabbit review that was asked for after the push). The merge call carries the sha. Deletes the branch
 # only after GitHub shows merged: true.
-# An agent merge runs gate-files.sh first and needs --auto: that is --auto, or CLAUDECODE or AGENT_PR_PIPELINE_AGENT set in the shell.
-# Claude Code sets CLAUDECODE; another agent host sets AGENT_PR_PIPELINE_AGENT in every shell it runs.
+# An agent merge runs gate-files.sh first and needs --auto. Every call is an agent merge except one with --person and one from an
+# interactive terminal (stdin and stdout) in a shell where neither CLAUDECODE (Claude Code) nor AGENT_PR_PIPELINE_AGENT (another
+# agent host) is set. So a host that sets no marker still gets the gate. This stops a mistake, not a hostile agent, which can pass
+# --person or unset the variables: the hard limits are the token's rights and branch protection.
 # --person skips only the gate and the --auto requirement, for a merge the maintainer asked for.
+# PIPELINE_TEST_TERMINAL=1 stands in for the terminal in the tests; it allows no more than --person does.
 auto=0; person=0
 while [ "${1#--}" != "$1" ]; do
   case "$1" in
@@ -29,12 +32,14 @@ for l in "${logins[@]}"; do
 done
 [ "$PIPELINE_TEST_FAST" = 1 ] && { tries=1; pause=0; }
 
+terminal=0
+if { [ -t 0 ] && [ -t 1 ]; } || [ "$PIPELINE_TEST_TERMINAL" = 1 ]; then terminal=1; fi
 mode=person
-if [ "$person" = 0 ] && { [ "$auto" = 1 ] || [ -n "$CLAUDECODE" ] || [ -n "$AGENT_PR_PIPELINE_AGENT" ]; }; then
+if [ "$person" = 0 ] && { [ "$auto" = 1 ] || [ -n "$CLAUDECODE" ] || [ -n "$AGENT_PR_PIPELINE_AGENT" ] || [ "$terminal" = 0 ]; }; then
   bash "$here/gate-files.sh" "$R" "$pr"; gate=$?
   if [ "$gate" = 3 ]; then echo "PR $pr NOT merged: the gate could not run, the maintainer merges it"; exit 7; fi
   [ "$gate" = 0 ] || { echo "PR $pr NOT merged: the gate holds it, the maintainer merges it"; exit 7; }
-  [ "$auto" = 1 ] || { echo "PR $pr NOT merged: an agent merge needs --auto (a :auto land pair); use --person only for a merge the maintainer asked for"; exit 8; }
+  [ "$auto" = 1 ] || { echo "PR $pr NOT merged: an agent merge needs --auto (a :auto land pair); use --person only for a merge the maintainer asked for$([ "$terminal" = 0 ] && [ -z "$CLAUDECODE$AGENT_PR_PIPELINE_AGENT" ] && echo " (a call not from a terminal counts as an agent's)")"; exit 8; }
   mode=auto
 fi
 
