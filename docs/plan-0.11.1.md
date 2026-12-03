@@ -75,7 +75,7 @@ Why two waves: each wave holds one sweep batch with its own functions of `cleanu
 
 Closes #943, #946, #949, #950, #951, #953.
 
-- #943: in a dry run, `sweep_worktree` checks that `arch_dir` can be made, as the `mkdir -p` of the real run would make it: it walks up from `arch_dir` to the nearest path that exists, and that path must be a folder that is writable and searchable (`-d`, `-w`, `-x`). A file, or a link to a file, at any level fails the check. A home with no `archive` folder yet passes when the home is writable. When the check fails, the dry run prints the `KEPT ... cannot archive` line and adds nothing to `GONE`.
+- #943: in a dry run, `sweep_worktree` checks that `arch_dir` can be made, as the `mkdir -p` of the real run would make it: it walks up from `arch_dir` to the nearest path that exists, and that path must be a folder that is writable and searchable (`-d`, `-w`, `-x`). A file, or a link to a file, at any level fails the check. The walk tests each level with `-L` before `-e`, so a dangling link also fails the check and is not skipped as a missing path. A home with no `archive` folder yet passes when the home is writable. When the check fails, the dry run prints the `KEPT ... cannot archive` line and adds nothing to `GONE`.
 - #946: the clean removal path calls the autocrlf part of `converted_files` and keeps the worktree with `KEPT ... converted files` when it finds one.
 - #949: the late refusals in `sweep_archive` name the patch file in their `KEPT` text.
 - #950: after `sweep_archive`, and before the forced removal, `sweep_worktree` checks again that nothing changed in 7 days (`recent "$p" 10080`), and keeps the worktree with the patch named when something did.
@@ -86,7 +86,7 @@ Closes #943, #946, #949, #950, #951, #953.
 
 **Invariants:**
 
-- A dry run never prints `REMOVED <worktree>` for a worktree that a real run would keep.
+- A dry run never prints `REMOVED <worktree>` for a worktree that the archive-folder check of #943 or the autocrlf check of #946 keeps. Other refusals of a real run (the snapshot, the patch write, the read-back, the apply and the rechecks before removal) run only in a real run, so the dry run only predicts them.
 - A worktree that holds a file Git would convert is never removed, on the clean path or the dirty path.
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278. The case for #951 builds a dirty, aged worktree whose folder name holds a newline, runs the sweep, takes the path after `ARCHIVED` and checks that the file exists.
@@ -140,7 +140,7 @@ Closes #944, #945, #948.
 
 - The sweep never deletes a branch whose tip differs from the tip `assess_run` assessed.
 - The sweep never deletes a branch that a worktree has checked out.
-- The sweep never deletes a branch at the default head on GitHub, and deletes no branch when that head cannot be read.
+- The sweep never deletes a branch at the default head on GitHub as `sweep_main` read it at the start of the sweep, and deletes no branch when that head cannot be read. A head that moves on GitHub after that read is not seen until the next sweep.
 
 **Acceptance:** `node --test test/cleanup-sweep.test.mjs` passes, with one new case for each issue that fails on badc278.
 
