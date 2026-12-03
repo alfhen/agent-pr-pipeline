@@ -44,12 +44,13 @@ else
     # Only a release key directly under on, or a tags key directly under push, counts: a workflow_dispatch input may share the name.
     # On the on: line a comment starts at a # outside quotes after a space or tab, and a release word counts only at the top of the flow
     # value (bare, in a list, or a key of the outer mapping), not inside a nested mapping such as a workflow_dispatch input.
+    # In a double-quoted string a backslash escapes the next character, so \" does not end the string.
     if awk '
       function flow_release(line,    i, c, q, tok, tokq, b, k, n, sq, end) {
         sq = sprintf("%c", 39); n = length(line); q = ""; tok = ""; tokq = 0; b = 0; k = 0
         for (i = 1; i <= n + 1; i++) {
           c = i <= n ? substr(line, i, 1) : " "
-          if (q != "") { if (c == q) q = ""; continue }
+          if (q != "") { if (c == "\\" && q == "\"") i++; else if (c == q) q = ""; continue }
           end = (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/))
           if (!end && (c == "\"" || c == sq)) { q = c; tokq = 1; continue }
           if (end || c ~ /[][{},: \t]/) {

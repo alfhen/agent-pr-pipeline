@@ -148,6 +148,8 @@ test('release: a first-level release key in a flow mapping or after a comment st
     'on: { workflow_dispatch: {}, release: {} }',
     'on: { workflow_dispatch: { inputs: { why: { description: "#reason" } } }, release: {} }',
     "on: { workflow_dispatch: { inputs: { why: { description: 'see #12' } } }, release: {} }",
+    'on: { workflow_dispatch: { inputs: { why: { description: "a \\" b" } } }, release: {} }',
+    'on: { workflow_dispatch: { inputs: { why: { description: "a \\" #1" } } }, release: {} }',
     'on: release # nightly',
     'on: [push, release] # release',
   ]) {
