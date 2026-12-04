@@ -131,7 +131,7 @@ const withOn = (on) => `${on}\njobs:\n  x:\n    runs-on: ubuntu-latest\n`
 const NO_TRIGGER = /MISSING: no workflow has a release or tag trigger/
 
 test('release: a release word in a comment on the on: line is not a trigger', () => {
-  for (const on of ['on: workflow_dispatch # add release later', 'on: workflow_dispatch # release', 'on: [push] # release', 'on: [push]\t# release']) {
+  for (const on of ['on: workflow_dispatch # add release later', 'on: workflow_dispatch # release', 'on: [push] # release', 'on: [push]\t# release', "on: [push] # don't release", 'on: [push] # say "release"']) {
     refused(release(setup({ workflow: withOn(on) })), NO_TRIGGER)
   }
 })

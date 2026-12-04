@@ -44,6 +44,7 @@ else
     # Only a release key directly under on, or a tags key directly under push, counts: a workflow_dispatch input may share the name.
     # On the on: line a comment starts at a # outside quotes after a space or tab, and a release word counts only at the top of the flow
     # value (bare, in a list, or a key of the outer mapping), not inside a nested mapping such as a workflow_dispatch input.
+    # A comment is cut before the quote check only when no quote comes before its #, so a quote inside the comment does not count.
     # A flow value with a quote character is not parsed: any release word in it counts, quoted or not. A missed first-level release key
     # is worse than a false one, and quotes in plain scalars (don't) make a scan unsafe.
     if awk '
@@ -61,6 +62,9 @@ else
         }
         return 0 }
       /^(on|"on"|true):/ { f = 1; base = -1; top = ""; rest = $0; sub(/^[^:]*:[ \t]*/, "", rest)
+        for (i = 1; i <= length(rest); i++) { c = substr(rest, i, 1)
+          if (c == "\"" || c == sprintf("%c", 39)) break
+          if (c == "#" && (i == 1 || substr(rest, i - 1, 1) ~ /[ \t]/)) { rest = substr(rest, 1, i - 1); break } }
         if (index(rest, "\"") || index(rest, sprintf("%c", 39))) { bare = rest; gsub(/["\047]/, " ", bare); if (bare ~ /(^|[[{, \t])release($|[]},: \t])/) hit = 1 }
         else if (flow_release(rest)) hit = 1
         next }
