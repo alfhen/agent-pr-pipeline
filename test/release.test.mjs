@@ -127,6 +127,54 @@ test('release: a workflow_dispatch input named release or tags, or a similar wor
   }
 })
 
+const withOn = (on) => `${on}\njobs:\n  x:\n    runs-on: ubuntu-latest\n`
+const NO_TRIGGER = /MISSING: no workflow has a release or tag trigger/
+
+test('release: a release word in a comment on the on: line is not a trigger', () => {
+  for (const on of ['on: workflow_dispatch # add release later', 'on: workflow_dispatch # release', 'on: [push] # release', 'on: [push]\t# release', "on: [push] # don't release", 'on: [push] # say "release"']) {
+    refused(release(setup({ workflow: withOn(on) })), NO_TRIGGER)
+  }
+})
+
+test('release: a release key nested in a flow mapping is not a trigger', () => {
+  for (const on of ['on: { workflow_dispatch: { inputs: { release: { description: x } } } }', 'on: { workflow_dispatch: { inputs: { release: {} } } }', 'on: { workflow_dispatch: { release: {} } }']) {
+    refused(release(setup({ workflow: withOn(on) })), NO_TRIGGER)
+  }
+})
+
+test('release: a first-level release key in a flow mapping or after a comment still counts', () => {
+  for (const on of [
+    'on: { release: {} }',
+    'on: { workflow_dispatch: {}, release: {} }',
+    'on: { workflow_dispatch: { inputs: { why: { description: "#reason" } } }, release: {} }',
+    "on: { workflow_dispatch: { inputs: { why: { description: 'see #12' } } }, release: {} }",
+    'on: { workflow_dispatch: { inputs: { why: { description: "a \\" b" } } }, release: {} }',
+    'on: { workflow_dispatch: { inputs: { why: { description: "a \\" #1" } } }, release: {} }',
+    "on: { workflow_dispatch: { inputs: { why: { description: don't } } }, release: {} }",
+    'on: { workflow_dispatch: { inputs: { why: { description: say "hi now } } }, release: {} }',
+    'on: { "release": {} }',
+    'on: release # nightly',
+    'on: [push, release] # release',
+  ]) {
+    const r = release(setup({ workflow: withOn(on) }), '--dry-run')
+    assert.equal(r.code, 0, `${on}\n${r.out}`)
+    assert.match(r.out, /runs on a release or a tag/)
+  }
+})
+
+test('release: a quoted first-level release key in block form counts', () => {
+  for (const key of ['"release"', "'release'"]) {
+    const r = release(setup({ workflow: withOn(`on:\n  ${key}:\n    types: [published]`) }), '--dry-run')
+    assert.equal(r.code, 0, `${key}\n${r.out}`)
+    assert.match(r.out, /runs on a release or a tag/)
+  }
+  refused(release(setup({ workflow: withOn('on:\n  "releases":\n    types: [published]') })), NO_TRIGGER)
+})
+
+test('release: a flow key that only starts with release is not a trigger', () => {
+  refused(release(setup({ workflow: withOn('on: { releases: {} }') })), NO_TRIGGER)
+})
+
 test('release: a red default branch refuses', () => {
   const s = setup({ conclusion: 'failure' })
   assert.match(readFileSync(join(s.fx, `${P}__commits__${HEAD}__check-runs.json`), 'utf8'), /"failure"/)

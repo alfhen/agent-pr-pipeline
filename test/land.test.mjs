@@ -57,7 +57,7 @@ const landSetup = ({ checks, settings = 'flake', onHead = null, attempt = 1 }) =
   put(fx, 'user.json', { login: 'alfhen' })
   return s
 }
-const land = (s) => run(s, 'land-wave.sh', ['o/r', `7:${SHA}`])
+const land = (s, { review = false } = {}) => run(s, 'land-wave.sh', [...(review ? ['--review'] : []), 'o/r', `7:${SHA}`])
 
 test('land: one check-runs read that returns an error body does not end the wait', () => {
   const s = landSetup({ checks: [[{ name: 'ci', status: 'in_progress', conclusion: null }], [passed('ci')]] })
@@ -991,4 +991,71 @@ test('land: a known flake whose Actions run belongs to another head is not rerun
   assert.equal(r.log.filter((l) => /^POST .*rerun-failed-jobs/.test(l)).length, 0)
   assert.equal(r.code, 3, r.out)
   assert.match(r.out, /LAND FIX #7/)
+})
+
+const lateRun = { name: 'late', status: 'queued', conclusion: null }
+const askedReview = (r) => /REVIEW #7|REVIEWED #7|^WAIT [0-9]/m.test(r.out) || r.log.some((l) => /^POST .*\/issues\/7\/comments.*review/.test(l))
+
+test('land: a check queued after the last wait_ci poll is WAITING and gets no review request', () => {
+  const s = landSetup({ checks: [[passed('ci')], [passed('ci'), lateRun]] })
+  put(s.fx, `${PULL}__reviews.json`, [])
+  const r = land(s, { review: true })
+  assert.equal(r.code, 4, r.out)
+  assert.match(r.out, /WAITING #7/)
+  assert.equal(askedReview(r), false, r.out)
+  assert.equal(putCalls(r).length, 0)
+})
+
+test('land: a check queued after the statuses-only waits is WAITING and gets no review request', () => {
+  const s = landSetup({ checks: [[], [], [inProgress], [passed('ci')], [passed('ci'), lateRun]] })
+  put(s.fx, STATUS, okStatus)
+  put(s.fx, `${PULL}__reviews.json`, [])
+  const r = land(s, { review: true })
+  assert.equal(r.code, 4, r.out)
+  assert.match(r.out, /WAITING #7/)
+  assert.equal(askedReview(r), false, r.out)
+  assert.equal(putCalls(r).length, 0)
+})
+
+test('land: a head with no check runs and no statuses after the last poll is WAITING with --review', () => {
+  const s = landSetup({ checks: [[passed('ci')], []] })
+  put(s.fx, `${PULL}__reviews.json`, [])
+  const r = land(s, { review: true })
+  assert.equal(r.code, 4, r.out)
+  assert.match(r.out, /WAITING #7/)
+  assert.equal(askedReview(r), false, r.out)
+  assert.equal(putCalls(r).length, 0)
+})
+
+test('land: a check that finishes after the last wait_ci poll lets the land merge', () => {
+  const s = landSetup({ checks: [[inProgress], [inProgress], [inProgress], [passed('ci')]] })
+  const r = land(s)
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /all merged/)
+  assert.equal(putCalls(r).length, 1)
+})
+
+test('land: a conflicting head with green finished checks is LAND FIX with no rerun and no merge', () => {
+  const s = landSetup({ checks: [[passed('ci')]] })
+  put(s.fx, `${PULL}.json`, { merged: false, mergeable: false, head: { sha: SHA, ref: 'feat/x', repo: { full_name: 'o/r' } } })
+  const r = land(s, { review: true })
+  assert.equal(r.code, 3, r.out)
+  assert.match(r.out, /^LAND FIX #7 state=CONFLICTING failing=\[\]$/m)
+  assert.equal(r.log.filter((l) => /^(POST|PUT) /.test(l)).length, 0)
+})
+
+test('land: after wait_rerun_started finds the new attempt, one third of the pause passes before the check runs are read', () => {
+  for (const [fast, want] of [['1', 'SLEEP 0'], ['0', 'SLEEP 10']]) {
+    const s = landSetup({ checks: [[failed('e2e')], [failed('e2e')], [passed('e2e')]] })
+    writeFileSync(join(s.bin, 'sleep'), '#!/bin/bash\necho "SLEEP $1" >> "$FAKE_GH_LOG"\n'); chmodSync(join(s.bin, 'sleep'), 0o755)
+    const r = run(s, 'land-wave.sh', ['o/r', `7:${SHA}`], { PIPELINE_TEST_FAST: fast })
+    assert.equal(r.code, 0, r.out)
+    const post = r.log.findIndex((l) => /^POST .*rerun-failed-jobs/.test(l))
+    const next = r.log.findIndex((l, i) => i > post && /check-runs/.test(l))
+    assert.ok(post >= 0 && next > post, r.log.join('\n'))
+    const between = r.log.slice(post, next)
+    const lastRun = between.findLastIndex((l) => l === 'GET /repos/o/r/actions/runs/55')
+    assert.ok(lastRun >= 0, r.log.join('\n'))
+    assert.ok(between.slice(lastRun).includes(want), between.join('\n'))
+  }
 })

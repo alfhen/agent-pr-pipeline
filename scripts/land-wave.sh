@@ -77,10 +77,16 @@ wait_ci() {
     sleep "$pause"
   done
 }
+# pending comes from this read, not from the last wait_ci poll: a check that queued or finished in between must count. An empty read
+# with no statuses keeps pending=1, so a head with nothing to judge is never sent the review request.
 read_failing() {
   fetch_checks || { echo "STOP #$pr: cannot read the check runs"; exit 5; }
   ci_state
   failing=$(jq -r '.failed | join(",")' <<<"$ci")
+  if [ "$(jq -r '.state == "noRuns"' <<<"$ci")" = true ]; then
+    [ "$(jq length <<<"${sts:-[]}")" = 0 ] && pending=1
+  else pending=$(jq '.pending | length' <<<"$ci")
+  fi
   # wait_ci set norun from an earlier poll; a head that has gained check runs since is no longer a head with none.
   if [ "$norun" = 1 ] && [ "$(jq -r '.noRuns' <<<"$ci")" != true ]; then
     # Runs that appeared after the statuses-only polls may still be in progress: wait for them, or ask_review and the merge would run before CI is green.
@@ -91,7 +97,6 @@ read_failing() {
       read_failing
       return
     fi
-    pending=0
   fi
 }
 # Waits until a rerun of run $1 shows: GitHub lists the new attempt a moment after the POST, and until then
@@ -331,6 +336,8 @@ for arg in "$@"; do
       if [ "$rerun_ok" = 1 ]; then
         echo "RERUN #$pr: $how, failed jobs rerun once"
         for id in $ids; do wait_rerun_started "$id" || { echo "STOP #$pr: the rerun of run $id did not show a new attempt"; exit 5; }; done
+        # The new attempt is listed before its check runs are, so wait_ci would read the old failures.
+        sleep "$((pause / 3))"
         wait_ci
         if [ "$head" != "$sha" ]; then echo "HEAD MOVED #$pr: checked ${sha:0:7}, now ${head:0:7}. Check the new head before merging."; exit 6; fi
         read_failing
