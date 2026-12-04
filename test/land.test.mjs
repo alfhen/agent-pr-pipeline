@@ -1018,7 +1018,7 @@ test('land: a check queued after the statuses-only waits is WAITING and gets no 
 })
 
 test('land: a head with no check runs and no statuses after the last poll is WAITING with --review', () => {
-  const s = landSetup({ checks: [[]] })
+  const s = landSetup({ checks: [[passed('ci')], []] })
   put(s.fx, `${PULL}__reviews.json`, [])
   const r = land(s, { review: true })
   assert.equal(r.code, 4, r.out)
