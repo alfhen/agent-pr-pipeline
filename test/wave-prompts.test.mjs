@@ -299,3 +299,20 @@ test('the answer prompt pins the head and checks the remote head before each act
   assert.match(t, /After your push the expected head is the commit you pushed/)
   assert.ok(t.slice(t.indexOf('git push')).split('git ls-remote').length - 1 >= 2, 'a head check before the replies and the comment')
 })
+
+test('the answer prompt, the botAnswer retry and the role file state the own-commits rule', () => {
+  const role = readFileSync(new URL('../agents/bot-answerer.md', import.meta.url), 'utf8')
+  const prompt = src.slice(src.indexOf('const answerPrompt ='), src.indexOf('const answerPrompt =') + 3000)
+  const rule = src.slice(src.indexOf('const ownCommitsRule ='), src.indexOf('\n', src.indexOf('const ownCommitsRule =')))
+  assert.ok(!src.includes("ownCommitsRule('<pinned sha>'"), 'no placeholder copy of the rule in the retry')
+  assert.match(src, /role === 'botAnswer' \? ' Apply the own-commits rule of step 1[^']*check out that remote head/)
+  assert.ok(prompt.includes('${ownCommitsRule(headSha, pr.branch)}'))
+  for (const t of [rule, role]) {
+    assert.match(t, /git merge-base --is-ancestor/)
+    assert.match(t, /gh api user/)
+    assert.match(t, /Pipeline-Answer/)
+    assert.match(t, /heck out that remote head/)
+    assert.match(t, /From then on the expected head is that remote head/)
+    assert.match(t, /only until you have made a commit or pushed[^]*After you have made a commit[^.]*expected head stays[^.]*until you push\. After your push the expected head is the commit you pushed/)
+  }
+})
