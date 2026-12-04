@@ -312,6 +312,7 @@ test('the answer prompt, the botAnswer retry and the role file state the own-com
     assert.match(t, /gh api user/)
     assert.match(t, /Pipeline-Answer/)
     assert.match(t, /heck out that remote head/)
+    assert.match(t, /From then on the expected head is that remote head/)
     assert.match(t, /only until you have made a commit or pushed[^]*After you have made a commit[^.]*expected head stays[^.]*until you push\. After your push the expected head is the commit you pushed/)
   }
 })
