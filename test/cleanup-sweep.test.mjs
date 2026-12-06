@@ -53,6 +53,7 @@ const build = () => {
   t.mainSha = must(t.repo, 'rev-parse', 'main')
   t.baseSha = must(t.repo, 'rev-parse', 'main~1')
   put(t, 'repos__o__r', { default_branch: 'main' })
+  put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
   // GitHub knows a sha. o.pulls lists the PRs of the commit, o.compare is the compare status, o.search the open PRs the search finds, and
   // o.open and o.closed answer the head lookups of branch o.name for the owner o.owner.
   t.known = (sha, o = {}) => {
@@ -1303,4 +1304,103 @@ exec "$REAL_GIT" "$@"
   const r = sweep(t, { env: { PATHPRE: d, REAL_GIT } })
   assertKept(r, w.path, 'hidden changes')
   assert.ok(existsSync(w.path)); assert.equal(readFileSync(join(w.path, 'work'), 'utf8'), 'hidden\n')
+})
+
+// ---- the branch pass: default head on GitHub, moves, fresh reads ----
+test('a branch at the GitHub default head is kept when local main and origin/main are older', () => {
+  const t = build(); const s = sibling(t)
+  const head = commitOn(t, t.mainSha, 'gh head'); const other = commitOn(t, t.mainSha, 'other')
+  branch(t, 'gh-head-b', { at: head, pulls: MERGED, compare: 'identical' }); branch(t, 'other-b', { at: other, pulls: MERGED, compare: 'identical' })
+  put(t, 'repos__o__r__commits__main', { sha: head })
+  assert.equal(must(t.repo, 'rev-parse', 'main'), t.mainSha); assert.equal(must(t.repo, 'rev-parse', 'origin/main'), t.mainSha)
+  assert.notEqual(head, t.mainSha); assert.notEqual(other, head)
+  const dry = sweep(t, { args: ['--dry-run'] })
+  assertKept(dry, 'branch gh-head-b', 'default head'); assertRemoved(dry, 'branch other-b'); assert.ok(branches(t).includes('other-b'))
+  const r = sweep(t)
+  assertKept(r, 'branch gh-head-b', 'default head'); assert.equal(must(t.repo, 'rev-parse', 'refs/heads/gh-head-b'), head)
+  assertRemoved(r, 'branch other-b'); assert.ok(!branches(t).includes('other-b')); assertSibling(t, r, s)
+})
+for (const fail of [false, true]) {
+  test(`a failed read of the GitHub default head keeps every branch (read fails: ${fail})`, () => {
+    const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+    branch(t, 'done-b', { compare: 'behind' }); branch(t, 'merged-b', { pulls: MERGED })
+    if (fail) writeFileSync(join(t.fx, 'repos__o__r__commits__main.GET.error'), 'error connecting to api.github.com')
+    assert.equal(existsSync(join(t.fx, 'repos__o__r__commits__main.GET.error')), fail)
+    const r = sweep(t)
+    assert.equal(r.status, 0)
+    if (!fail) { assertRemoved(r, 'branch done-b'); assertRemoved(r, 'branch merged-b'); return }
+    assertKept(r, 'branch done-b', 'cannot read'); assertKept(r, 'branch merged-b', 'cannot read')
+    assert.ok(!hasLine(r, /^REMOVED branch /), r.out); assert.ok(branches(t).includes('done-b') && branches(t).includes('merged-b'))
+  })
+}
+test('the sweep reads the GitHub default head once', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha }); t.doneWt('wf_x-1')
+  branch(t, 'done-b', { compare: 'behind' }); branch(t, 'merged-b', { pulls: MERGED }); branch(t, 'lone-b', { compare: 'diverged' })
+  sweep(t)
+  const n = readFileSync(t.log, 'utf8').split('\n').filter(l => /^GET \/repos\/o\/r\/commits\/main($|\?)/.test(l)).length
+  assert.equal(n, 1)
+})
+// A git stand-in that runs one command of the test, once, when a git call that matches cond starts.
+const gitHook = (t, cond, action) => {
+  const d = join(t.dir, 'evsbgit'); mkdirSync(d); const done = join(t.dir, 'evsb-done')
+  writeFileSync(join(d, 'git'), `#!/bin/bash\na=" $* "\nif [[ ${cond} ]] && [ ! -e "${done}" ]; then : > "${done}"; ${action}; fi\nexec "${REAL_GIT}" "$@"\n`)
+  chmodSync(join(d, 'git'), 0o755)
+  return { d, done }
+}
+test('a branch that moves after its tip was assessed is not deleted', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+  const tip = branch(t, 'a-moved', { compare: 'behind' }); branch(t, 'z-done', { compare: 'behind' })
+  const moved = commitOn(t, tip, 'late commit'); assert.notEqual(moved, tip)
+  const h = gitHook(t, `$a == *" rev-list "* && $a == *"${tip}"*`, `"${REAL_GIT}" -C "${t.repo}" update-ref refs/heads/a-moved ${moved}`)
+  const r = sweep(t, { env: { PATHPRE: h.d } })
+  assert.ok(existsSync(h.done), 'the move did not run')
+  assert.ok(hasLine(r, /^KEPT branch a-moved( |$)/), r.out); assert.ok(!hasLine(r, /^REMOVED branch a-moved$/), r.out)
+  assert.equal(must(t.repo, 'rev-parse', 'refs/heads/a-moved'), moved)
+  assertRemoved(r, 'branch z-done'); assert.ok(!branches(t).includes('z-done'))
+})
+test('a branch that moves while it is deleted is not deleted and keeps its config', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+  const tip = branch(t, 'a-moved', { compare: 'behind' }); branch(t, 'z-done', { compare: 'behind' })
+  const moved = commitOn(t, tip, 'late commit'); assert.notEqual(moved, tip)
+  assert.equal(must(t.repo, 'config', '--get', 'branch.a-moved.remote'), 'origin')
+  const h = gitHook(t, `( $a == *" update-ref "* || $a == *" branch "* ) && ( $a == *" -d "* || $a == *" -D "* ) && $a == *a-moved*`, `"${REAL_GIT}" -C "${t.repo}" update-ref refs/heads/a-moved ${moved}`)
+  const r = sweep(t, { env: { PATHPRE: h.d } })
+  assert.ok(existsSync(h.done), 'the move did not run')
+  assert.ok(hasLine(r, /^KEPT branch a-moved( |$)/), r.out); assert.ok(!hasLine(r, /^REMOVED branch a-moved$/), r.out)
+  assert.equal(must(t.repo, 'rev-parse', 'refs/heads/a-moved'), moved)
+  assert.equal(must(t.repo, 'config', '--get', 'branch.a-moved.remote'), 'origin')
+  assertRemoved(r, 'branch z-done'); assert.ok(!branches(t).includes('z-done'))
+})
+test('a deleted branch loses its branch config, a branch with no config is deleted with no error, a kept branch keeps its config', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+  branch(t, 'done-b', { compare: 'behind' }); branch(t, 'noconf-b', { push: false, compare: 'behind' }); branch(t, 'lone-b', { compare: 'diverged' })
+  assert.equal(must(t.repo, 'config', '--get', 'branch.done-b.merge'), 'refs/heads/done-b')
+  assert.equal(git(t.repo, ['config', '--get-regexp', '^branch\\.noconf-b\\.']).status, 1)
+  const r = sweep(t)
+  assertRemoved(r, 'branch done-b'); assertRemoved(r, 'branch noconf-b'); assertKept(r, 'branch lone-b', 'no PR')
+  assert.ok(!branches(t).includes('done-b') && !branches(t).includes('noconf-b'))
+  assert.equal(git(t.repo, ['config', '--get-regexp', '^branch\\.done-b\\.']).status, 1)
+  assert.equal(must(t.repo, 'config', '--get', 'branch.lone-b.merge'), 'refs/heads/lone-b')
+  assert.ok(r.lines.every(l => /^(REMOVED|KEPT|ARCHIVED|REMOTE) /.test(l)), r.out)
+})
+test('a worktree that checks the branch out after the first worktree read keeps the branch', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+  const tip = branch(t, 'a-late', { compare: 'behind' }); branch(t, 'z-done', { compare: 'behind' })
+  const late = join(t.dir, 'late-wt')
+  const h = gitHook(t, `$a == *" rev-list "* && $a == *"${tip}"*`, `"${REAL_GIT}" -C "${t.repo}" worktree add -q "${late}" a-late`)
+  const r = sweep(t, { env: { PATHPRE: h.d } })
+  assert.ok(existsSync(join(late, 'a.txt')), 'the worktree was not added')
+  assert.ok(hasLine(r, /^KEPT branch a-late( |$)/), r.out); assert.ok(branches(t).includes('a-late')); assert.equal(must(late, 'rev-parse', 'HEAD'), tip)
+  assertRemoved(r, 'branch z-done')
+})
+test('the branch pass reads GitHub again and keeps a branch whose PR opened after the worktree pass', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+  const w = t.doneWt('wf_x-1')
+  writeFileSync(join(t.fx, 'evsb-open.json'), JSON.stringify(OPEN))
+  renameSync(join(t.bin, 'gh'), join(t.bin, 'gh-evsb'))
+  writeFileSync(join(t.bin, 'gh'), `#!/bin/bash\n[ -e "${w.path}" ] || cp "${join(t.fx, 'evsb-open.json')}" "${join(t.fx, `repos__o__r__commits__${w.sha}__pulls.json`)}"\nexec "$(dirname "$0")/gh-evsb" "$@"\n`)
+  chmodSync(join(t.bin, 'gh'), 0o755)
+  const r = sweep(t)
+  assertRemoved(r, w.path); assert.ok(!existsSync(w.path))
+  assertKept(r, `branch ${w.branch}`, 'open PR'); assert.ok(branches(t).includes(w.branch))
 })
