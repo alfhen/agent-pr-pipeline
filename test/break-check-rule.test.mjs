@@ -56,8 +56,10 @@ for (const [name, text] of Object.entries(texts)) {
     assert.match(text, /alone with the change[^.]*first[^.]*passed alone with the change[^.]*full-file run/);
   });
 
-  test(`${name}: a not-run reason names one cause from the six`, () => {
-    assert.match(text, /not-run reason in breakWhy names which cause applied: load, import, syntax, missing file, exit 127, or no test for the eval/);
+  test(`${name}: a not-run reason names one cause from the seven`, () => {
+    assert.match(text, /not-run reason in breakWhy names which cause applied: load, import, syntax, missing file, exit 127, case cannot run alone, or no test for the eval/);
+    assert.match(text, /full-file run counts as fails-without-change only when the eval's own case ran in that run and failed/);
+    assert.match(text, /cannot run alone with the change[^.]*not-run[^.]*case cannot run alone/);
   });
 }
 
