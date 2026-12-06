@@ -1404,3 +1404,13 @@ test('the branch pass reads GitHub again and keeps a branch whose PR opened afte
   assertRemoved(r, w.path); assert.ok(!existsSync(w.path))
   assertKept(r, `branch ${w.branch}`, 'open PR'); assert.ok(branches(t).includes(w.branch))
 })
+
+test('a branch that a worktree is rebasing is not deleted', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+  branch(t, 'rb', { compare: 'behind' }); branch(t, 'z-done', { compare: 'behind' })
+  const wt = join(t.dir, 'rbwt'); must(t.repo, 'worktree', 'add', '-q', wt, 'rb')
+  git(wt, ['rebase', '--exec', 'false', 'main'])
+  assert.ok(existsSync(join(t.repo, '.git/worktrees/rbwt/rebase-merge')), 'no rebase in progress')
+  const r = sweep(t)
+  assertRemoved(r, 'branch z-done'); assert.ok(branches(t).includes('rb'), r.out)
+})

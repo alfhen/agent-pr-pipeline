@@ -380,7 +380,7 @@ sweep_worktree() {
 in_gone() { local g; for g in "${GONE[@]}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
 
 sweep_branch() {
-  local b=$1 tip i p wp stamp now dtip shas out
+  local b=$1 tip i p wp stamp now dtip shas out gd f hn
   keep() { say "KEPT branch $b $1"; }
   [ "$b" != "$DEFAULT" ] || return 0
   i=0
@@ -418,6 +418,21 @@ sweep_branch() {
   # A worktree the sweep removed in a dry run is still listed, so its path is skipped as above.
   while IFS= read -r p; do
     case "$p" in "worktree "*) wp=${p#worktree } ;; "branch refs/heads/$b") in_gone "$wp" || { keep "checked out"; return 0; } ;; esac
+  done <<<"$out"
+  # A worktree in the middle of a rebase or a bisect lists a detached HEAD, but git branch -D refused its branch, so the sweep does too.
+  while IFS= read -r p; do
+    case "$p" in "worktree "*) wp=${p#worktree } ;; *) continue ;; esac
+    in_gone "$wp" && continue
+    gd=$(git -C "$wp" rev-parse --absolute-git-dir 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
+    for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
+      [ -e "$f" ] || continue
+      hn=$(cat "$f" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
+      [ "$hn" != "refs/heads/$b" ] || { keep "checked out"; return 0; }
+    done
+    if [ -e "$gd/BISECT_START" ]; then
+      hn=$(cat "$gd/BISECT_START" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
+      [ "$hn" != "$b" ] || { keep "checked out"; return 0; }
+    fi
   done <<<"$out"
   if [ "$DRY" != 1 ]; then
     out=$(git -C "$MAIN" update-ref -d "refs/heads/$b" "$tip" 2>&1) || { keep "git update-ref refused: $(echo "$out" | head -n 1)"; return 0; }
