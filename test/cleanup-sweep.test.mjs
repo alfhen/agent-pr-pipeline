@@ -1375,6 +1375,12 @@ test('the default head read encodes a # in the default branch name', () => {
   const log = readFileSync(t.log, 'utf8')
   assert.match(log, /^GET \/repos\/o\/r\/commits\/release%23stable($|\?)/m); assert.doesNotMatch(log, /commits\/release($|\?|#)/m)
 })
+test('the default head read encodes braces in the default branch name', () => {
+  const t = build(); put(t, 'repos__o__r', { default_branch: 'release{owner}' })
+  sweep(t)
+  const log = readFileSync(t.log, 'utf8')
+  assert.match(log, /^GET \/repos\/o\/r\/commits\/release%7Bowner%7D($|\?)/m); assert.doesNotMatch(log, /commits\/releaseo($|\?)/m)
+})
 test('the sweep reads the GitHub default head once', () => {
   const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha }); t.doneWt('wf_x-1')
   branch(t, 'done-b', { compare: 'behind' }); branch(t, 'merged-b', { pulls: MERGED }); branch(t, 'lone-b', { compare: 'diverged' })
