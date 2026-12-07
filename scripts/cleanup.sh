@@ -380,7 +380,7 @@ sweep_worktree() {
 in_gone() { local g; for g in "${GONE[@]}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
 
 sweep_branch() {
-  local b=$1 tip i p stamp now dtip shas out
+  local b=$1 tip i p wp stamp now dtip shas out
   keep() { say "KEPT branch $b $1"; }
   [ "$b" != "$DEFAULT" ] || return 0
   i=0
@@ -401,12 +401,28 @@ sweep_branch() {
   for dtip in "$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$DEFAULT")" "$(git -C "$MAIN" rev-parse --verify -q "refs/remotes/origin/$DEFAULT")"; do
     [ -z "$dtip" ] || [ "$dtip" != "$tip" ] || { keep "default head"; return 0; }
   done
+  # The local main and origin/main can be older than the default branch on GitHub, so a branch at its head is not told apart above.
+  [ -n "$DEFAULT_HEAD" ] || { keep "cannot read: $DEFAULT_HEAD_ERR"; return 0; }
+  [ "$DEFAULT_HEAD" != "$tip" ] || { keep "default head"; return 0; }
   upstream_of "$b"
-  assess "$tip" "$UP_NAME" "$UP_OWNER"
+  # A fresh read, not the cache: the worktree pass and the time since the cached read can change what GitHub says about the tip.
+  assess_run "$tip" "$UP_NAME" "$UP_OWNER"
   [ "$A_STATE" = done ] || { keep "$A_WHY"; return 0; }
   shas=$(git -C "$MAIN" reflog show --format=%H "refs/heads/$b" 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   out=$(git -C "$MAIN" rev-list $shas --not $tip --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
+  # The reads above take time. The tip and the worktree list are read again right before the delete, because the branch can move or
+  # a worktree can check it out meanwhile.
+  [ "$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$b")" = "$tip" ] || { keep "moved since it was assessed"; return 0; }
+  # pipefail inside the substitution, so a failed read is not hidden by the tr that ends the pipe. The list always holds the main checkout.
+  out=$(set -o pipefail; git -C "$MAIN" worktree list --porcelain -z 2>/dev/null | tr '\0' '\1') && [ -n "$out" ] ||
+    out=$(set -o pipefail; git -C "$MAIN" worktree list --porcelain 2>/dev/null | tr '\n' '\1') && [ -n "$out" ] || { keep "cannot read the worktrees"; return 0; }
+  # A worktree the sweep removed in a dry run is still listed, so its path is skipped as above. In a real run a listed path is a new worktree.
+  while IFS= read -r -d $'\1' p; do
+    case "$p" in "worktree "*) wp=${p#worktree } ;; "branch refs/heads/$b") { [ "$DRY" = 1 ] && in_gone "$wp"; } || { keep "checked out"; return 0; } ;; esac
+  done <<<"$out"
+  # git branch -D itself refuses a branch that a worktree has checked out, is rebasing or is bisecting. A move between the recheck
+  # above and the delete is an accepted race.
   if [ "$DRY" != 1 ]; then
     out=$(git -C "$MAIN" branch -D "$b" 2>&1) || { keep "git branch refused: $(echo "$out" | head -n 1)"; return 0; }
   fi
@@ -527,6 +543,11 @@ sweep_main() {
   export GIT_OPTIONAL_LOCKS=0
   ghr "repos/$R" --jq .default_branch && [ -n "$GH_OUT" ] || { say "KEPT $ARGF cannot read the default branch of $R: $(printf '%s' "$GH_ERR" | head -n 1 | cut -c1-120)"; return 0; }
   DEFAULT=$GH_OUT
+  # Read once, here: a branch at this head is kept, and no branch is deleted when the head cannot be read.
+  # gh api reads '#' as a URL fragment and fills '{owner}' style placeholders, so '%', '#', '{' and '}' are encoded here.
+  enc=${DEFAULT//%/%25}; enc=${enc//#/%23}; enc=${enc//\{/%7B}; enc=${enc//\}/%7D}
+  if ghr "repos/$R/commits/$enc" --jq .sha && [ -n "$GH_OUT" ]; then DEFAULT_HEAD=$GH_OUT; DEFAULT_HEAD_ERR=
+  else DEFAULT_HEAD=; DEFAULT_HEAD_ERR=$(printf '%s' "$GH_ERR" | head -n 1 | cut -c1-120); fi
   i=1
   while [ "$i" -lt "${#WT_P[@]}" ]; do
     case "${WT_P[$i]}" in
