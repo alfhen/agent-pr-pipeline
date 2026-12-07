@@ -1460,3 +1460,15 @@ test('a branch that a relative-path worktree is rebasing is not deleted', () => 
   assert.ok(hasLine(r, /^KEPT branch rp( |$)/), r.out); assert.ok(branches(t).includes('rp'), r.out)
   assertRemoved(r, 'branch rp-done')
 })
+for (const dry of [true, false]) {
+  test(`a failed worktree list before the delete keeps the branch (dry run: ${dry})`, () => {
+    const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+    const tip = branch(t, 'a-wl', { compare: 'behind' })
+    const d = join(t.dir, 'wlgit'); mkdirSync(d); const mark = join(t.dir, 'wl-mark')
+    writeFileSync(join(d, 'git'), `#!/bin/bash\na=" $* "\n[[ $a == *" rev-list "* && $a == *"${tip}"* ]] && : > "${mark}"\nif [ -e "${mark}" ] && [[ $a == *" worktree list "* ]]; then exit 1; fi\nexec "${REAL_GIT}" "$@"\n`)
+    chmodSync(join(d, 'git'), 0o755)
+    const r = sweep(t, { args: dry ? ['--dry-run'] : [], env: { PATHPRE: d } })
+    assert.ok(existsSync(mark), 'the hook did not run')
+    assertKept(r, 'branch a-wl', 'cannot read the worktrees'); assert.ok(!hasLine(r, /^REMOVED branch a-wl$/), r.out); assert.ok(branches(t).includes('a-wl'))
+  })
+}
