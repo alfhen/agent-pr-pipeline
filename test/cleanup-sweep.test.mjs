@@ -15,6 +15,8 @@ const GIT_ENV = {
   ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_DATE: OLD, GIT_COMMITTER_DATE: OLD, PIPELINE_TEST_FAST: '1',
 }
+// A caller's repository variables would point every git command of the tests at the caller's repo.
+for (const n of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR']) delete GIT_ENV[n]
 const REAL_GIT = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim()
 const dirs = []
 process.on('exit', () => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -1069,6 +1071,34 @@ test('sweep --dry-run and the real run agree when a listed child comes before it
   assert.equal(real.out, dry.out)
   assert.ok(!existsSync(par))
 })
+test('sweep --dry-run removes a listed parent whose listed child open-1 comes first, and keeps one whose child is not gone', () => {
+  const t = build(); const s = oldSibling(t)
+  const mk = name => {
+    const par = join(t.dir, 'tf', name); mkdirSync(par, { recursive: true })
+    const kid = join(par, 'open-1')
+    assert.match(run(t, ['init', par]).out, /^MARKED /); mkdirSync(kid)
+    assert.match(run(t, ['init', kid]).out, /^MARKED /)
+    must(par, 'init', '-q', 'clone'); must(kid, 'init', '-q', 'clone')
+    return { par, kid }
+  }
+  const a = mk('p1'); const b = mk('p2')
+  writeFileSync(join(b.kid, 'notes.txt'), 'fresh')
+  for (const d of [a.par, b.par]) ageAll(d, 8 * DAY)
+  ageAll(b.kid, 8 * DAY); ageOne(join(b.kid, 'notes.txt'), 2 * DAY)
+  writeFileSync(listFile(t), `${s}\n${a.kid}\n${a.par}\n${b.kid}\n${b.par}\n`)
+  const before = readFileSync(listFile(t), 'utf8')
+  const dry = sweep(t, { args: ['--dry-run'] })
+  assertRemoved(dry, a.kid); assertRemoved(dry, a.par)
+  assert.ok(dry.lines.indexOf(`REMOVED ${a.kid}`) < dry.lines.indexOf(`REMOVED ${a.par}`))
+  assert.ok(!hasLine(dry, new RegExp(`^KEPT ${esc(a.par)} .*open-1 folder`)), dry.out)
+  assertKept(dry, b.kid, 'changed in the last 7 days'); assertKept(dry, b.par, 'open-1 folder')
+  assert.ok(!hasLine(dry, new RegExp(`^REMOVED ${esc(b.par)}`)))
+  assert.ok(existsSync(join(a.kid, 'clone/.git')) && existsSync(join(a.par, 'clone/.git')))
+  assert.equal(readFileSync(listFile(t), 'utf8'), before)
+  const real = sweep(t)
+  assert.equal(real.out, dry.out)
+  assert.ok(!existsSync(a.par) && existsSync(b.par))
+})
 test('sweep removes a listed folder in the state a finished wave leaves it', () => {
   const t = build(); const s = oldSibling(t)
   const d = join(t.dir, 'tf', 'wave'); mkdirSync(d, { recursive: true })
@@ -1107,15 +1137,21 @@ test('a failed rmdir restores the marker mtime when TMPDIR points inside the fol
 })
 
 test('a failed write of the list keeps the old list', () => {
-  const t = build(); const s = oldSibling(t); tmpFolder(t, 'k', { age: 0 })
-  const before = readFileSync(listFile(t), 'utf8')
-  const full = join(t.dir, 'full'); symlinkSync('/dev/full', full)
-  const fm = join(t.dir, 'fakemktemp'); mkdirSync(fm)
-  writeFileSync(join(fm, 'mktemp'), `#!/bin/bash\ncase "$1" in *tmp-folders.txt.XXXXXX) echo ${JSON.stringify(full)}; exit 0 ;; esac\nfor m in /usr/bin/mktemp /bin/mktemp; do [ -x "$m" ] && exec "$m" "$@"; done\nexit 1\n`); chmodSync(join(fm, 'mktemp'), 0o755)
-  const r = sweep(t, { env: { PATHPRE: fm } })
-  assertRemoved(r, s)
-  assert.equal(readFileSync(listFile(t), 'utf8'), before)
-  assert.ok(!existsSync(full))
+  // Mode trunc: /dev/full fails the truncate on macOS (no such device) and the append on Linux. Mode append: the truncate works and a
+  // printf function that fails on that file makes the append fail on every system.
+  for (const mode of ['trunc', 'append']) {
+    const t = build(); const s = oldSibling(t); tmpFolder(t, 'k', { age: 0 })
+    const before = readFileSync(listFile(t), 'utf8')
+    const target = mode === 'trunc' ? join(t.dir, 'full') : join(t.dir, 'failing-list')
+    if (mode === 'trunc') symlinkSync('/dev/full', target)
+    const fm = join(t.dir, 'fakemktemp'); mkdirSync(fm)
+    writeFileSync(join(fm, 'mktemp'), `#!/bin/bash\ncase "$1" in *tmp-folders.txt.XXXXXX) echo ${JSON.stringify(target)}; exit 0 ;; esac\nfor m in /usr/bin/mktemp /bin/mktemp; do [ -x "$m" ] && exec "$m" "$@"; done\nexit 1\n`); chmodSync(join(fm, 'mktemp'), 0o755)
+    const fn = { 'BASH_FUNC_printf%%': '() {  if [ "$1" = "%s\\n" ] && [ "$2" = "$FAIL_APPEND_LINE" ]; then return 1; fi;\n builtin printf "$@"\n}' }
+    const r = sweep(t, { env: { PATHPRE: fm, FAIL_APPEND_LINE: join(t.dir, 'tf', 'k'), ...(mode === 'append' ? fn : {}) } })
+    assertRemoved(r, s)
+    assert.equal(readFileSync(listFile(t), 'utf8'), before, mode)
+    assert.ok(!existsSync(target), mode)
+  }
 })
 
 test('sweep refuses a listed folder that is the top of a git repo, $HOME, TMPDIR or holds the current checkout', () => {
