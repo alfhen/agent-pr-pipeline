@@ -411,41 +411,18 @@ sweep_branch() {
   shas=$(git -C "$MAIN" reflog show --format=%H "refs/heads/$b" 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   out=$(git -C "$MAIN" rev-list $shas --not $tip --remotes 2>/dev/null) || { keep "cannot read the reflog"; return 0; }
   [ -z "$out" ] || { keep "unpushed reflog commits"; return 0; }
-  # The reads above take time. The old value of update-ref -d stops a move after this read, and the worktree list is read again right
-  # before the delete because a worktree can check the branch out meanwhile.
+  # The reads above take time. The tip and the worktree list are read again right before the delete, because the branch can move or
+  # a worktree can check it out meanwhile.
   [ "$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$b")" = "$tip" ] || { keep "moved since it was assessed"; return 0; }
   out=$(git -C "$MAIN" worktree list --porcelain 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
   # A worktree the sweep removed in a dry run is still listed, so its path is skipped as above.
   while IFS= read -r p; do
     case "$p" in "worktree "*) wp=${p#worktree } ;; "branch refs/heads/$b") in_gone "$wp" || { keep "checked out"; return 0; } ;; esac
   done <<<"$out"
-  # A worktree in the middle of a rebase or a bisect lists a detached HEAD, but git branch -D refused its branch, so the sweep does too.
-  # The per-worktree git folders are read from the main repo, never by running git in a worktree folder, which can be gone or odd.
-  gc=$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
-  for gd in "$gc" "$gc"/worktrees/*; do
-    [ -d "$gd" ] || continue
-    # git lists a worktree whose folder is gone as prunable, and git branch -D skips it.
-    if [ "$gd" != "$gc" ]; then
-      [ -f "$gd/gitdir" ] || continue
-      wp=$(cat "$gd/gitdir" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
-      # git 2.48 and later can write a gitdir relative to the per-worktree folder.
-      case "$wp" in /*) ;; *) wp=$gd/$wp ;; esac
-      [ -e "$wp" ] || continue
-    fi
-    for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
-      [ -e "$f" ] || continue
-      hn=$(cat "$f" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
-      [ "$hn" != "refs/heads/$b" ] || { keep "checked out"; return 0; }
-    done
-    if [ -e "$gd/BISECT_START" ]; then
-      hn=$(cat "$gd/BISECT_START" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
-      [ "$hn" != "$b" ] || { keep "checked out"; return 0; }
-    fi
-  done
+  # git branch -D itself refuses a branch that a worktree has checked out, is rebasing or is bisecting. A move between the recheck
+  # above and the delete is an accepted race.
   if [ "$DRY" != 1 ]; then
-    out=$(git -C "$MAIN" update-ref -d "refs/heads/$b" "$tip" 2>&1) || { keep "git update-ref refused: $(echo "$out" | head -n 1)"; return 0; }
-    # git branch -D removed this section, update-ref -d does not.
-    git -C "$MAIN" config --remove-section "branch.$b" >/dev/null 2>&1 || true
+    out=$(git -C "$MAIN" branch -D "$b" 2>&1) || { keep "git branch refused: $(echo "$out" | head -n 1)"; return 0; }
   fi
   say "REMOVED branch $b"
 }
