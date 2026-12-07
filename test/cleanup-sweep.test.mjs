@@ -1423,3 +1423,16 @@ test('a worktree folder deleted by hand does not stop the branch pass', () => {
   const r = sweep(t)
   assertRemoved(r, 'branch z-done'); assert.ok(!branches(t).includes('z-done'), r.out)
 })
+
+test('a branch that a relative-path worktree is rebasing is not deleted', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
+  branch(t, 'rp', { compare: 'behind' }); branch(t, 'rp-done', { compare: 'behind' })
+  const wt = join(t.dir, 'relwt')
+  must(t.repo, 'worktree', 'add', '--relative-paths', '-q', wt, 'rp')
+  git(wt, ['rebase', '--exec', 'false', 'main'])
+  assert.ok(!readFileSync(join(t.repo, '.git/worktrees/relwt/gitdir'), 'utf8').startsWith('/'))
+  assert.ok(existsSync(join(t.repo, '.git/worktrees/relwt/rebase-merge')))
+  const r = sweep(t)
+  assert.ok(hasLine(r, /^KEPT branch rp( |$)/), r.out); assert.ok(branches(t).includes('rp'), r.out)
+  assertRemoved(r, 'branch rp-done')
+})

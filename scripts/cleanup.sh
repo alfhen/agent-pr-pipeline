@@ -428,6 +428,8 @@ sweep_branch() {
     if [ "$gd" != "$gc" ]; then
       [ -f "$gd/gitdir" ] || continue
       wp=$(cat "$gd/gitdir" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
+      # git 2.48 and later can write a gitdir relative to the per-worktree folder.
+      case "$wp" in /*) ;; *) wp=$gd/$wp ;; esac
       [ -e "$wp" ] || continue
     fi
     for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
