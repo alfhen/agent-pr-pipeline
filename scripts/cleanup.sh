@@ -457,6 +457,8 @@ sweep_tmp_one() {
   shopt -u dotglob nullglob
   for e in "${ents[@]}"; do
     name=${e##*/}
+    # A dry run keeps no listed child it already counts as gone, as the real run has removed it by now.
+    if [ "$DRY" = 1 ]; then case "$DRY_GONE" in *$'\n'"$e"$'\n'*) continue ;; esac; fi
     case "$name" in open-*) keep "$name folder"; return 1 ;; esac
   done
   out=$(find "$d" -type f -mmin -10080 -print -quit 2>/dev/null); rc=$?
