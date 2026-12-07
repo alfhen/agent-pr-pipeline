@@ -1369,6 +1369,12 @@ for (const fail of [false, true]) {
     assert.ok(!hasLine(r, /^REMOVED branch /), r.out); assert.ok(branches(t).includes('done-b') && branches(t).includes('merged-b'))
   })
 }
+test('the default head read encodes a # in the default branch name', () => {
+  const t = build(); put(t, 'repos__o__r', { default_branch: 'release#stable' })
+  sweep(t)
+  const log = readFileSync(t.log, 'utf8')
+  assert.match(log, /^GET \/repos\/o\/r\/commits\/release%23stable($|\?)/m); assert.doesNotMatch(log, /commits\/release($|\?|#)/m)
+})
 test('the sweep reads the GitHub default head once', () => {
   const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha }); t.doneWt('wf_x-1')
   branch(t, 'done-b', { compare: 'behind' }); branch(t, 'merged-b', { pulls: MERGED }); branch(t, 'lone-b', { compare: 'diverged' })

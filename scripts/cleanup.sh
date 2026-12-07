@@ -544,7 +544,9 @@ sweep_main() {
   ghr "repos/$R" --jq .default_branch && [ -n "$GH_OUT" ] || { say "KEPT $ARGF cannot read the default branch of $R: $(printf '%s' "$GH_ERR" | head -n 1 | cut -c1-120)"; return 0; }
   DEFAULT=$GH_OUT
   # Read once, here: a branch at this head is kept, and no branch is deleted when the head cannot be read.
-  if ghr "repos/$R/commits/$DEFAULT" --jq .sha && [ -n "$GH_OUT" ]; then DEFAULT_HEAD=$GH_OUT; DEFAULT_HEAD_ERR=
+  # gh api reads '#' as a URL fragment, so '%' and '#' are encoded here.
+  enc=${DEFAULT//%/%25}; enc=${enc//#/%23}
+  if ghr "repos/$R/commits/$enc" --jq .sha && [ -n "$GH_OUT" ]; then DEFAULT_HEAD=$GH_OUT; DEFAULT_HEAD_ERR=
   else DEFAULT_HEAD=; DEFAULT_HEAD_ERR=$(printf '%s' "$GH_ERR" | head -n 1 | cut -c1-120); fi
   i=1
   while [ "$i" -lt "${#WT_P[@]}" ]; do
