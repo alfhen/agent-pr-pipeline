@@ -74,4 +74,4 @@ c88d84c0c8bec56464f43b659905df19ea7d3c3e templates/AGENTS-section.md
 da1165c50617506cd97855bf1c610e267359baf3 templates/goals.md
 df4dc745b16db5b2413669adfb16c54c595fc8df templates/pipeline.json
 fbc7ce81a7e96b09ee0645f71bffcc8fe8dc9aa7 templates/plan.md
-5af78684b59409634500d0fd7c130d57c1fa9335 workflows/run-wave.js
+3250d46116b02d2a8600d2fcaaeef4b1d3864249 workflows/run-wave.js
