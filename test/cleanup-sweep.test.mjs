@@ -1448,7 +1448,10 @@ test('a worktree folder deleted by hand does not stop the branch pass', () => {
   assertRemoved(r, 'branch z-done'); assert.ok(!branches(t).includes('z-done'), r.out)
 })
 
-test('a branch that a relative-path worktree is rebasing is not deleted', () => {
+// worktree add --relative-paths needs git 2.48; older git skips this case.
+const gitVer = (spawnSync('git', ['--version'], { encoding: 'utf8' }).stdout.match(/(\d+)\.(\d+)/) || []).slice(1).map(Number)
+const hasRelPaths = gitVer[0] > 2 || (gitVer[0] === 2 && gitVer[1] >= 48)
+test('a branch that a relative-path worktree is rebasing is not deleted', { skip: !hasRelPaths && 'git before 2.48 has no --relative-paths' }, () => {
   const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha })
   branch(t, 'rp', { compare: 'behind' }); branch(t, 'rp-done', { compare: 'behind' })
   const wt = join(t.dir, 'relwt')
