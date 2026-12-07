@@ -1414,3 +1414,12 @@ test('a branch that a worktree is rebasing is not deleted', () => {
   const r = sweep(t)
   assertRemoved(r, 'branch z-done'); assert.ok(branches(t).includes('rb'), r.out)
 })
+
+test('a worktree folder deleted by hand does not stop the branch pass', () => {
+  const t = build(); put(t, 'repos__o__r__commits__main', { sha: t.mainSha }); branch(t, 'z-done', { compare: 'behind' })
+  const wt = join(t.dir, 'gonewt'); must(t.repo, 'worktree', 'add', '-q', '-b', 'scratch', wt, 'main')
+  rmSync(wt, { recursive: true, force: true })
+  assert.ok(must(t.repo, 'worktree', 'list', '--porcelain').includes('prunable'))
+  const r = sweep(t)
+  assertRemoved(r, 'branch z-done'); assert.ok(!branches(t).includes('z-done'), r.out)
+})

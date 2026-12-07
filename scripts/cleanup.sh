@@ -380,7 +380,7 @@ sweep_worktree() {
 in_gone() { local g; for g in "${GONE[@]}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
 
 sweep_branch() {
-  local b=$1 tip i p wp stamp now dtip shas out gd f hn
+  local b=$1 tip i p wp stamp now dtip shas out gd gc f hn
   keep() { say "KEPT branch $b $1"; }
   [ "$b" != "$DEFAULT" ] || return 0
   i=0
@@ -420,10 +420,16 @@ sweep_branch() {
     case "$p" in "worktree "*) wp=${p#worktree } ;; "branch refs/heads/$b") in_gone "$wp" || { keep "checked out"; return 0; } ;; esac
   done <<<"$out"
   # A worktree in the middle of a rebase or a bisect lists a detached HEAD, but git branch -D refused its branch, so the sweep does too.
-  while IFS= read -r p; do
-    case "$p" in "worktree "*) wp=${p#worktree } ;; *) continue ;; esac
-    in_gone "$wp" && continue
-    gd=$(git -C "$wp" rev-parse --absolute-git-dir 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
+  # The per-worktree git folders are read from the main repo, never by running git in a worktree folder, which can be gone or odd.
+  gc=$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
+  for gd in "$gc" "$gc"/worktrees/*; do
+    [ -d "$gd" ] || continue
+    # git lists a worktree whose folder is gone as prunable, and git branch -D skips it.
+    if [ "$gd" != "$gc" ]; then
+      [ -f "$gd/gitdir" ] || continue
+      wp=$(cat "$gd/gitdir" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
+      [ -e "$wp" ] || continue
+    fi
     for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
       [ -e "$f" ] || continue
       hn=$(cat "$f" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
@@ -433,7 +439,7 @@ sweep_branch() {
       hn=$(cat "$gd/BISECT_START" 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
       [ "$hn" != "$b" ] || { keep "checked out"; return 0; }
     fi
-  done <<<"$out"
+  done
   if [ "$DRY" != 1 ]; then
     out=$(git -C "$MAIN" update-ref -d "refs/heads/$b" "$tip" 2>&1) || { keep "git update-ref refused: $(echo "$out" | head -n 1)"; return 0; }
     # git branch -D removed this section, update-ref -d does not.
