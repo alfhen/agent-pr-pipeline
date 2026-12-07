@@ -1399,6 +1399,7 @@ test('a branch that a worktree is rebasing is not deleted', () => {
   git(wt, ['rebase', '--exec', 'false', 'main'])
   assert.ok(existsSync(join(t.repo, '.git/worktrees/rbwt/rebase-merge')), 'no rebase in progress')
   const r = sweep(t)
+  assert.ok(hasLine(r, /^KEPT branch rb( |$)/), r.out)
   assertRemoved(r, 'branch z-done'); assert.ok(branches(t).includes('rb'), r.out)
 })
 

@@ -380,7 +380,7 @@ sweep_worktree() {
 in_gone() { local g; for g in "${GONE[@]}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
 
 sweep_branch() {
-  local b=$1 tip i p wp stamp now dtip shas out gd gc f hn
+  local b=$1 tip i p wp stamp now dtip shas out
   keep() { say "KEPT branch $b $1"; }
   [ "$b" != "$DEFAULT" ] || return 0
   i=0
@@ -414,10 +414,11 @@ sweep_branch() {
   # The reads above take time. The tip and the worktree list are read again right before the delete, because the branch can move or
   # a worktree can check it out meanwhile.
   [ "$(git -C "$MAIN" rev-parse --verify -q "refs/heads/$b")" = "$tip" ] || { keep "moved since it was assessed"; return 0; }
-  out=$(git -C "$MAIN" worktree list --porcelain 2>/dev/null) || { keep "cannot read the worktrees"; return 0; }
-  # A worktree the sweep removed in a dry run is still listed, so its path is skipped as above.
-  while IFS= read -r p; do
-    case "$p" in "worktree "*) wp=${p#worktree } ;; "branch refs/heads/$b") in_gone "$wp" || { keep "checked out"; return 0; } ;; esac
+  out=$(git -C "$MAIN" worktree list --porcelain -z 2>/dev/null | tr '\0' '\1') || { keep "cannot read the worktrees"; return 0; }
+  [ -n "$out" ] || out=$(git -C "$MAIN" worktree list --porcelain 2>/dev/null | tr '\n' '\1') || { keep "cannot read the worktrees"; return 0; }
+  # A worktree the sweep removed in a dry run is still listed, so its path is skipped as above. In a real run a listed path is a new worktree.
+  while IFS= read -r -d $'\1' p; do
+    case "$p" in "worktree "*) wp=${p#worktree } ;; "branch refs/heads/$b") { [ "$DRY" = 1 ] && in_gone "$wp"; } || { keep "checked out"; return 0; } ;; esac
   done <<<"$out"
   # git branch -D itself refuses a branch that a worktree has checked out, is rebasing or is bisecting. A move between the recheck
   # above and the delete is an accepted race.
