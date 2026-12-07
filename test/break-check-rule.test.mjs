@@ -60,6 +60,7 @@ for (const [name, text] of Object.entries(texts)) {
     assert.match(text, /not-run reason in breakWhy names which cause applied: load, import, syntax, missing file, exit 127, case cannot run alone, or no test for the eval/);
     assert.match(text, /full-file run counts as fails-without-change only when the eval's own case ran in that run and failed/);
     assert.match(text, /cannot run alone with the change[^.]*not-run[^.]*case cannot run alone/);
+    assert.match(text, /case cannot run alone, even when its full-file run fails without the change/);
   });
 }
 

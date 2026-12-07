@@ -325,3 +325,7 @@ test('verify prompt: a case that cannot run alone is a not-run cause', () => {
   assert.match(src, /exit 127, case cannot run alone, or no test for the eval/)
   assert.match(src, /A case that cannot run alone with the change gives not-run with the cause case cannot run alone/)
 })
+
+test('verify prompt: not-run for a case that cannot run alone wins over the full-file run', () => {
+  assert.match(src, /cause case cannot run alone, even when its full-file run fails without the change/)
+})
