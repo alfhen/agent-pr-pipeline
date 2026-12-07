@@ -24,7 +24,7 @@ export const meta = {
 
 // args: see SKILL.md, "Workflow arguments".
 // The version of the plugin that holds this script; a test keeps it equal to .claude-plugin/plugin.json.
-const VERSION = '0.11.0'
+const VERSION = '0.11.1'
 const A = args || {}
 // A host that can run a command itself, with no model, offers agentPrPipelineScript(); Claude Code's Workflow tool does not, and
 // there each script step goes to a pipeline-io agent. The name is the pipeline's own, so a host's script() for another purpose
