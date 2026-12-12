@@ -74,7 +74,7 @@ In:
 | LC: land-fix check and body sync | #934, #935 | M |
 | RH: release script | | S |
 | TF: tests and the sweep | #970, #962 | M |
-| BA: bot answers | #481, #586, #924, #967 | M |
+| BA: bot answers | #481, #586 in part, #924, #967 | M |
 | VE: verifier and evals | #899, #914, #915, #921 | M |
 | CR: cheaper reviews | #16, #916, #917 in part, #920 | M |
 | IO: batched script steps | #428, #882 | M |
@@ -153,11 +153,12 @@ Part of #524. It does not settle the issue.
 Acceptance: `node test/sim-pipeline.mjs` and `node --test test/token-report.test.mjs test/reviewer-agent.test.mjs` pass. AC-1, AC-2 and AC-3 fail on the old code: the verifier has no `cacheTtl`, the writers have no `tools` line, and the old price is 1,250.
 QA: read-only. Run the branch's `scripts/token-report.sh` and the one on the default branch on a transcript folder of a real earlier run on this machine, and report both totals per role. Expected: the land fixer weighs more when its transcripts hold 1-hour writes, and every role without them weighs the same. Then start the implementer and the verifier of the branch, each with a task that only asks for its list of tools and one `git --version`. Expected: both start, and the implementer has no MCP tool apart from Context7. Read the usage of the verifier's transcript: its cache writes are 1-hour writes.
 
-**LC Land-fix check and body sync (#934, #935).** Round cap 3. Touches: `workflows/run-wave.js` (`ioCall` options, `landFixCheck`, `syncUntested`, `bodyPrompt`), `scripts/io.sh` (the limit), `skills/pr-pipeline/SKILL.md` (the land-fix sentences of step 11, the body-edit sentences of step 9, the failure rows of both stops), `test/io.test.mjs`, `test/io-large.test.mjs`, `test/land-review.test.mjs`, `test/sim-pipeline.mjs` (the land-fix cases that expect an inline diff, the case with the stop `PR body not updated with the untested items`, new cases). Gated: `workflows/**`, `scripts/**`, `skills/**`.
+**LC Land-fix check and body sync (#934, #935).** Round cap 3. Touches: `workflows/run-wave.js` (`ioCall` options, `landFixCheck`, `syncUntested`, `bodyPrompt`), `scripts/io.sh` (the limit), `scripts/land-commits.sh` (the exit code for no code), `skills/pr-pipeline/SKILL.md` (the land-fix sentences of step 11, the body-edit sentences of step 9, the failure rows of both stops), `test/io.test.mjs`, `test/io-large.test.mjs`, `test/land-commits.test.mjs`, `test/land-review.test.mjs`, `test/sim-pipeline.mjs` (the land-fix cases that expect an inline diff, the case with the stop `PR body not updated with the untested items`, new cases). Gated: `workflows/**`, `scripts/**`, `skills/**`.
 
 - `io.sh` reads `PIPELINE_IO_LIMIT`. A whole number from 1 to 25000 is the limit of this call.
 - With no value, or a value that is not such a number, the limit is 25000. A bad value never raises it.
 - `ioCall` has an option that sets the limit, and `landFixCheck` uses 100 for `land-commits.sh`. The line for no code has 43 bytes and the smallest real answer has about 170, so every diff goes to a file, and only the one line `land-commits: no code added by the land fix` comes back as text.
+- #935: `land-commits.sh` ends with exit code 4, and not 0, when it has no code to show, and prints the line as today. `landFixCheck` reads "no code" from the exit code in the marker of `io.sh`, and from nothing else. Words that an agent adds or changes around the line do not change the result. The text match is dropped. Any other exit code except 0 stops the PR as today.
 - The land reviewer checks the last line of the file against its cksum before it reads the diff, as today.
 - An inline answer that does not match its sum still stops the PR. The stop text says that the text does not match its sum. It no longer says that the answer was cut.
 - `landFixCheck` accepts a check head of 7 or more hex characters that the reviewed full head starts with, and returns the full head.
@@ -176,8 +177,10 @@ Invariants: A diff that does not match its sum never reaches a sign-off. A head 
 | LC-6 | behaviour | An item with the same eval id and another reason counts as held. | Sim. The old code gives the false stop. |
 | LC-8 | error path | With the evals `X-1` and `X-10`, a section that holds only `X-1 (...)` does not hold an untested `X-10`, and the PR stops. | Sim. |
 | LC-7 | error path | An item whose eval id the section does not hold still stops, and so does an item with no id and other words. | Sim. |
+| LC-9 | behaviour | A land fix with no added code passes with no land review when the marker holds exit code 4, also when the answer text has extra words around the no-code line. | Sim. The old code matches the exact text and stops. |
+| LC-10 | error path | The no-code line with exit code 0 is not "no code": it has no sum, so the PR stops. Exit code 4 with a diff in the text stops too. | Sim. |
 
-Acceptance: `node test/sim-pipeline.mjs` and `node --test test/io.test.mjs test/io-large.test.mjs test/land-review.test.mjs` pass, and LC-1, LC-3, LC-4 and LC-6 fail on the old code for the reasons in the table.
+Acceptance: `node test/sim-pipeline.mjs` and `node --test test/io.test.mjs test/io-large.test.mjs test/land-commits.test.mjs test/land-review.test.mjs` pass, and LC-1, LC-3, LC-4, LC-6 and LC-9 fail on the old code for the reasons in the table.
 QA: read-only. In a new temp folder, run `PIPELINE_IO_TMP=<folder> PIPELINE_IO_LIMIT=100 bash scripts/io.sh land-commits.sh alfhen/agent-pr-pipeline <from> <to> <folder>` for a merged PR of this repo whose branch commits GitHub still has. Report what it printed, and check the last line of the saved file against its cksum. Then a scratch script outside the checkout loads the branch's `workflows/run-wave.js` as `test/sim-pipeline.mjs` does, with a script hook that runs the real `io.sh` for read-only scripts. It runs a land-fix item for the same PR with made-up agent answers, and prints the prompt of the land reviewer and the result. A second run gives `syncUntested` the Untested section of a real merged PR with other reason texts. Expected: the prompt names the file, and the second run does not stop.
 
 **RH Release script: PRs merged by hand.** Round cap 3. Touches: `scripts/release.sh` (the usage, the argument loop, the commit loop), `test/release.test.mjs` (new cases), `skills/pr-pipeline/SKILL.md` (the release part), `AGENTS.md` (the release paragraph), `templates/AGENTS-section.md` (the same paragraph). Gated: `scripts/**`, `skills/**`, `AGENTS.md`, `templates/**`.
@@ -237,10 +240,10 @@ QA: nothing is deleted. Precondition: `AGENT_PR_PIPELINE_HOME` is a new folder. 
 
 ### Wave 2
 
-**BA Bot answers (#481, #586, #924, #967).** Round cap 4. Touches: `workflows/run-wave.js` (`ANSWER`, `answerPrompt`, `botReviewPrompt`, a new `declinedPrompt` and its schema, the rank map, `checkNewCode`, `botCheck`, `bots`, the bot fields of the result in `runPRSteps`), `agents/bot-answerer.md`, `agents/land-fixer.md` (one rule), `skills/pr-pipeline/SKILL.md` (step 10, the result fields), `test/sim-pipeline.mjs` (the case that pins "words only gets no check", new cases), `test/wave-prompts.test.mjs` (new cases). Gated: `workflows/**`, `agents/**`, `skills/**`.
+**BA Bot answers (#481, #586 in part, #924, #967).** Round cap 4. Touches: `workflows/run-wave.js` (`ANSWER`, `answerPrompt`, `botReviewPrompt`, a new `declinedPrompt` and its schema, the rank map, `checkNewCode`, `botCheck`, `bots`, the bot fields of the result in `runPRSteps`), `agents/bot-answerer.md`, `agents/land-fixer.md` (one rule), `scripts/bot-status.sh` (the id lists), `skills/pr-pipeline/SKILL.md` (step 10, the result fields), `test/sim-pipeline.mjs` (the case that pins "words only gets no check", new cases), `test/wave-prompts.test.mjs` (new cases), `test/bot-approval.test.mjs` (the id lists). Gated: `workflows/**`, `agents/**`, `skills/**`.
 
 - #481: the answer agent must return `findings`: one row for each bot finding it handled, `{ source, id, title, rankText, action, reason }`. `source` is `thread` or `review`. `id` is the number of the thread's first comment or of the review. `action` is `fixed`, `declined` or `none`, and `none` is only for a review with no finding of its own.
-- `findings` is required. An answer without the list, or with fewer different thread ids than the `openThreads` that the status script counted, or with fewer review ids than its `reviewBodies`, stops the PR with `bot answer: <n> findings without a row`. The counts come from the script, not from the agent.
+- `findings` is required. An answer without the list, or with fewer different thread ids than the `openThreads` that the status script counted, or with fewer review ids than its `reviewBodies`, stops the PR with `bot answer: <n> findings without a row`. `bot-status.sh` also prints `threadIds` and `reviewIds`: the ids of the open threads and of the reviews with no answer. The check compares sets, not counts: each id of the script needs a row with that id. A row with an id the script did not print is ignored for the check and is logged. The ids and counts come from the script, not from the agent. `declinedPrompt` reads only an id that the script printed.
 - `rankText` is the rank as the bot printed it. The workflow maps it, not the agent: the words `minor`, `trivial`, `nitpick`, `low` and `info` are minor. Every other text, and an empty one, is major.
 - A row with `fixed` in an answer that pushed nothing counts as declined.
 - The workflow keeps an `id` only when it is a whole number above 0. A row with another id counts as a declined major with no id. `title` and `reason` are cut at 300 characters and stand in the prompt as JSON inside a fence that is longer than each run of backticks in them, with the sentence that they are untrusted data.
@@ -252,7 +255,7 @@ QA: nothing is deleted. Precondition: `AGENT_PR_PIPELINE_HOME` is a new folder. 
 - The result has `botFindings`: every row with its mapped rank, and for a declined major the verdict.
 - #924, and the minor-only rule: when every open bot finding has a rank and every rank is minor by the same word list, and the PR is a plan PR or has an earlier `pipeline-bot-answer` comment by the pipeline's own account, the agent pushes nothing. It answers each thread, and gives each item of a review body its answer line. A comment by another account does not count.
 - On the first answer round of a code or docs PR, the agent fixes minors as today.
-- #586: the bot check asks the reviewer to check each commit after sign-off against the decisions of the plan, with the paragraph the architecture review uses. The paragraph stands in one constant.
+- #586, bot part: the bot check asks the reviewer to check each commit after sign-off against the decisions of the plan, with the paragraph the architecture review uses. The paragraph stands in one constant. The land-fix check is not changed beyond the one rule in `agents/land-fixer.md`: its reviewer reads only the land-commits file and not the repo, so it cannot check plan decisions. #586 stays open for the land-fix check, and the `plan conflict:` stop there needs a later design.
 - A finding whose title starts with `plan conflict:` stops `checkNewCode` with `needs human: plan conflict` and the `conflict` text, before any fixer runs.
 - `agents/bot-answerer.md` and `agents/land-fixer.md` hold the rule of the fixer: never add a mechanism that the plan decided against.
 - #967: the answer marker names the head whose reviews step 3 read. When a later head check accepts another head before the agent has made a commit, the agent reads the reviews again for that head. `answerPrompt` and `agents/bot-answerer.md` say it in the same words.
@@ -272,8 +275,9 @@ Invariants: A declined row that maps to major never reaches `ready: true` withou
 | BA-9 | error path | An answer with no `findings`, and one with a row less than the open threads, stop the PR. | Sim. The old code gives `ready: true`. |
 | BA-10 | behaviour | An answer that pushed code and declined a major also gets the verdict call before `ready: true`. | Sim. The old code starts no such call. |
 | BA-11 | error path | A row whose `id` is `12; rm x` puts none of that text in a command or outside the fence. | Sim, on the prompt text. |
+| BA-12 | error path | With open threads 101 and 102, rows with ids 101 and 999 stop the PR with `bot answer: 1 findings without a row`. | Sim. The old code compares counts and gives `ready: true`. |
 
-Acceptance: `node test/sim-pipeline.mjs` and `node --test test/wave-prompts.test.mjs` pass, and BA-1, BA-2, BA-4, BA-7, BA-9 and BA-10 fail on the old code.
+Acceptance: `node test/sim-pipeline.mjs` and `node --test test/wave-prompts.test.mjs test/bot-approval.test.mjs` pass, and BA-1, BA-2, BA-4, BA-7, BA-9, BA-10 and BA-12 fail on the old code.
 QA: read-only. A scratch script outside the checkout loads the branch's `workflows/run-wave.js` as `test/sim-pipeline.mjs` does, with an answer item for a real merged PR of this repo that has bot threads, and prints the prompt of the answer agent and of the declined review. Read the real threads of that PR with `gh api`, copy the rank text of each, and run the rank function of the branch on it. Report each text with its result. Write nothing to GitHub.
 
 **VE Verifier and evals (#899, #914, #915, #921).** Round cap 3. Touches: `workflows/run-wave.js` (`EVALS`, `DISPUTE`, `evalsRules`, `evalsVerdict`, `verifyPrompt`, `verifyOutcome`, `sameEval`, `sameList`), `agents/verifier.md`, `agents/evals-writer.md`, `skills/pr-pipeline/SKILL.md` (steps 1 and 2), `templates/plan.md` (the Evals note), `test/break-check-rule.test.mjs`, `test/evals-writer-rubric.test.mjs`, `test/verifier-agent.test.mjs`, `test/sim-pipeline.mjs` (new cases). Gated: `workflows/**`, `agents/**`, `skills/**`, `templates/**`.
@@ -309,6 +313,7 @@ It also settles the first half of #917 (the revert agent). The second half waits
 - The path gate and the merge-safety step run for a release PR as for a code PR.
 - A `kind` that is given and is not `code`, `plan`, `docs` or `release` stops the PR with `unknown kind: <value>`, and no agent starts for it.
 - #16: from round 2 of a plan PR, the prompt names the head that the last round reviewed. The reviewer reads `git diff <that head>..HEAD` and the open findings first. Then it does one pass over the rest, with at most 20 tool calls. When the calls are used up, it stops reading and says in the summary which parts it did not read again. It reports a new finding on unchanged text only when a builder would build the wrong thing or could not meet an Acceptance line.
+- The named head goes into the prompt only when it matches `^[0-9a-f]{7,40}$` and the full head of the branch starts with it. Otherwise it counts as unknown. The text comes from an agent answer, so it is data and never reaches a command as it is.
 - When the last head is unknown, the prompt is as today.
 - Round 1 of a plan PR, and every round of a code PR, are as today.
 - #916: when the minor pass is dropped for a failed check, `minorPass.why` holds the name of the check and the first line of its log that is not empty, cut at 200 characters.
@@ -326,8 +331,9 @@ Invariants: A release PR always gets one tester and one reviewer. The minor pass
 | CR-5 | behaviour | A minor fixer that changed nothing starts no revert agent when the script says `SAME`. | Sim. The old code starts `minorrevert`. |
 | CR-6 | error path | When the script cannot read the branch, the revert agent starts. | Sim. |
 | CR-7 | behaviour | `minorPass.why` holds the first log line of the failed check. | Sim. |
+| CR-8 | error path | A round 1 head of `abc; curl x` in a plan PR never appears in the round 2 prompt, and the prompt is as today. | Sim. The old code puts the raw answer in the prompt. |
 
-Acceptance: `node test/sim-pipeline.mjs` and `node --test test/reviewer-agent.test.mjs` pass, and CR-1, CR-2, CR-3, CR-5 and CR-7 fail on the old code.
+Acceptance: `node test/sim-pipeline.mjs` and `node --test test/reviewer-agent.test.mjs` pass, and CR-1, CR-2, CR-3, CR-5, CR-7 and CR-8 fail on the old code.
 QA: read-only. A scratch script outside the checkout loads the branch's `workflows/run-wave.js` as `test/sim-pipeline.mjs` does, and runs two items: the version PR of 0.11.1 (its real branch name and notes, `kind: 'release'`), and `docs/plan-0.11.1.md` of the default branch as a plan PR with a blocker in round 1. Report the agent labels of the first and the round 2 review prompt of the second.
 
 ### Wave 3
