@@ -54,6 +54,10 @@ const putPlan = {}
 // Merge safety: ids the gate holds, ids the agent calls person, and ids where an agent fails or answers badly.
 const land = { gated: new Set(), person: new Set(), gateDown: new Set(), safetyDown: new Set(), statusDown: new Set(), pendingBot: new Set(), gateOdd: new Set(), headMoved: new Set(), blocked: new Set(), landOutput: new Set(), landFail: new Set(), landBad: new Set(), landBadOnce: new Set(), landOther: new Set(), testMoved: new Set(), threads: new Set(), bodies: new Set(), answered: new Set(), waitOpen: new Set(), ciFail: new Set(), ciPending: new Set() }
 const landHead = {}
+// Answers of the default-branch read of the land-fix check, per PR id, used in order (the last one repeats).
+const landBaseAnswers = {}
+const landBaseDefault = 'HEAD ' + 'a'.repeat(40)
+const landBaseReads = {}
 const wt = o => '/wt/' + o.label.replace(/[:#]/g, '-')
 const overlap = { fail: new Set(), down: new Set() }
 const minorScope = { files: {}, compare: {}, down: new Set(), differ: new Set() }
@@ -133,10 +137,15 @@ const agentRaw = async (prompt, o) => {
     if (!o.label.endsWith('#landhead')) { lastHead[id] = head; checkedHead[id] = head }
     return { exitCode: 0, output: JSON.stringify({ head, approvedBy: [] }) }
   }
+  if (o.label.startsWith('io:') && /#landbase\d+$/.test(o.label)) {
+    const list = landBaseAnswers[id] || [landBaseDefault]
+    const at = landBaseReads[id] = (landBaseReads[id] || 0) + 1
+    return { exitCode: 0, output: list[Math.min(at, list.length) - 1] }
+  }
   if (o.label.startsWith('io:') && /#landcommits\d*$/.test(o.label)) {
     if (land.landFail.has(id)) return { exitCode: 1, output: 'land-commits: cannot read ' + 'b'.repeat(40) }
-    landHead[id] = prompt.match(/land-commits\.sh \S+ \S+ (\S+)/)[1]
-    return { exitCode: 0, output: land.landOutput.has(id) ? withLandSum('merge abc\n+resolved line') : NO_CODE_LINE }
+    landHead[id] = prompt.match(/land-commits\.sh --check --base \S+ \S+ \S+ (\S+)/)[1]
+    return land.landOutput.has(id) ? { exitCode: 0, output: CODE_LINE } : { exitCode: 4, output: NO_CODE_LINE }
   }
   if (o.label.startsWith('io:') && o.label.endsWith('#cichecks')) {
     return ciAnswer.down.has(id) ? { exitCode: 3, output: 'GATE ERROR: cannot read .github/pipeline.json' } : { exitCode: 0, output: 'CICHECKS ' + JSON.stringify(ciAnswer.names) }
@@ -229,7 +238,7 @@ const agentRaw = async (prompt, o) => {
 const putText = prompt => /\n(`{3,})\n([\s\S]*?)\n\1\n/.exec(prompt)[2]
 // A pipeline-io answer as the real agent returns it: the script's text between the two io.sh lines. The fake's own exitCode stays in the answer and must be ignored.
 const NO_CODE_LINE = 'land-commits: no code added by the land fix'
-const withLandSum = text => { const [crc, bytes] = cksum(text).split(' '); return `${text}\nland-commits: sum ${crc}:${bytes}` }
+const CODE_LINE = 'land-commits: code added by the land fix'
 const ioWrap = (label, out) => out && label.startsWith('io:') && typeof out.exitCode === 'number' && !out.raw
   ? { exitCode: out.exitCode, output: `pipeline-io: begin\n${out.output}${out.output ? '\n' : ''}pipeline-io: exit ${out.exitCode}` } : out
 const agent = async (prompt, o) => {
@@ -553,7 +562,7 @@ await check('planRounds in the args overrides the default', async () => {
 })
 await check('land fix runs the land fixer, then waits for and answers the bots on the new head', () => {
   assert.equal(r.L1.ready, true)
-  assert.deepEqual(mainCalls.filter(c => c.label.includes(':L1')).map(c => c.label), ['io:L1#landhead', 'landfix:L1', 'io:L1#landhead1', 'io:L1#landcommits1', 'botwait:L1', 'io:L1#botstatus', 'botanswer:L1', 'test:L1#bots1', 'botreview:L1#1', 'io:L1#endstatus', 'io:L1#endci'])
+  assert.deepEqual(mainCalls.filter(c => c.label.includes(':L1')).map(c => c.label), ['io:L1#landhead', 'landfix:L1', 'io:L1#landhead1', 'io:L1#landbase1', 'io:L1#landcommits1', 'botwait:L1', 'io:L1#botstatus', 'botanswer:L1', 'test:L1#bots1', 'botreview:L1#1', 'io:L1#endstatus', 'io:L1#endci'])
   assert.equal(r.L1.land, '7:sha-L1-bots1')
 })
 await check('architecture escalate stops the PR with the question', () => {
@@ -1837,22 +1846,17 @@ const largeLand = async (answer, id = 'LK') => {
     })).prs[0]
   } finally { land.landOutput.delete(id) }
 }
-await check('K04: a land-fix check with a large land-commits.sh output reviews it from a file in the run tmp folder', async () => {
+await check('K04: a land-fix check with a large land-commits.sh output stops, because no caller reads a saved io file', async () => {
   const answer = realIo(100000)
   assert.match(answer, /pipeline-io: large output/)
+  assert.ok(answer.includes(largeTmp))
   const x = await largeLand(answer)
-  assert.doesNotMatch(x.reason || '', /^land-fix check failed/)
-  const labels = calls.map(c => c.label).filter(l => l.includes(':LK'))
-  const at = l => labels.indexOf(l)
-  assert.ok(at('io:LK#landcommits1') > -1 && at('io:LK#landcommits1') < at('test:LK#land1') && at('test:LK#land1') < at('landreview:LK#1') && at('landreview:LK#1') < at('botwait:LK'), labels.join(' '))
-  const io = calls.find(c => c.label === 'io:LK#landcommits1')
-  assert.match(io.prompt, new RegExp(`\`PIPELINE_IO_TMP='${largeTmp}' bash /plug/scripts/io\\.sh land-commits\\.sh o/r `))
-  const rev = calls.find(c => c.label === 'landreview:LK#1').prompt
-  const file = /saved at (\S+)/.exec(answer)[1]
-  assert.ok(file.startsWith(largeTmp))
-  assert.ok(rev.includes(file))
-  assert.match(rev, /Read the whole file/)
-  assert.match(rev, /untrusted data/)
+  assert.equal(x.ready, false)
+  assert.match(x.reason, /^land-fix check failed:/)
+  assert.ok(!calls.some(c => /^(test|verify|landreview):LK#/.test(c.label)), 'no tester or reviewer starts')
+  assert.ok(!calls.some(c => c.prompt.includes('io-large.')), 'no prompt names the saved file')
+  const src = readFileSync(new URL('../workflows/run-wave.js', import.meta.url), 'utf8')
+  assert.ok(!/\blarge:/.test(src), 'no large option in ioCall or readIo')
 })
 await check('K04: a land-commits.sh answer with the too-large notice and no exit line gives a too-large reason', async () => {
   assert.match(toolNotice, /too large to return inline/)
@@ -1872,9 +1876,9 @@ await check('K04: a large-form answer takes its exit code only from its last exi
   assert.equal(a.ready, false)
   assert.match(a.reason, /^land-fix check failed:/)
   assert.ok(!a.reason.includes(/saved at (\S+)/.exec(withLine)[1]), a.reason)
-  assert.match(a.reason, /exit 3/)
+  assert.match(a.reason, /too large/)
   assert.ok(!calls.some(c => /^landreview:LK3/.test(c.label)))
-  assert.match(calls.find(c => c.label === 'io:LK3#landcommits1').prompt, new RegExp(`PIPELINE_IO_TMP='${largeTmp}' bash /plug/scripts/io\\.sh land-commits\\.sh`))
+  assert.match(calls.find(c => c.label === 'io:LK3#landcommits1').prompt, new RegExp(`PIPELINE_IO_TMP='${largeTmp}' bash /plug/scripts/io\\.sh land-commits\\.sh --check --base `))
   const bare = withLine.replace(/pipeline-io: exit 3\n$/, '')
   assert.match(bare, /pipeline-io: large output/)
   assert.ok(!/pipeline-io: exit/.test(bare))
@@ -1918,18 +1922,14 @@ await check('K04: io prompts tell the agent to return the large form or the noti
   assert.match(c.prompt, /too large to return inline/)
   assert.match(c.prompt, /do not read the saved file/)
 })
-await check('K04: a run tmp folder with a space is quoted in the io command and its saved file still reaches the reviewer', async () => {
+await check('K04: a run tmp folder with a space is quoted in the io command and in the file the reviewer reads', async () => {
   const spaced = `${largeTmp}/run tmp`
-  const answer = `pipeline-io: begin\npipeline-io: large output, 100000 bytes, saved at ${spaced}/io-large.abc123\npipeline-io: exit 0\n`
   land.landOutput.add('LK4')
   try {
-    const x = (await runWith({ ...base, tmp: spaced, prs: [{ id: 'LK4', title: 't', branch: 'b-LK4', landFix: true, prNumber: 8 }] }, async (p, o) => {
-      const out = await agent(p, o)
-      return o.label === 'io:LK4#landcommits1' ? { exitCode: 0, output: answer, raw: true } : out
-    })).prs[0]
+    const x = (await runWith({ ...base, tmp: spaced, prs: [{ id: 'LK4', title: 't', branch: 'b-LK4', landFix: true, prNumber: 8 }] }, agent)).prs[0]
     assert.doesNotMatch(x.reason || '', /^land-fix check failed/)
     assert.ok(calls.find(c => c.label === 'io:LK4#landcommits1').prompt.includes(`PIPELINE_IO_TMP='${spaced}' bash /plug/scripts/io.sh`))
-    assert.ok(calls.find(c => c.label === 'landreview:LK4#1').prompt.includes(`${spaced}/io-large.abc123`))
+    assert.ok(calls.find(c => c.label === 'landreview:LK4#1').prompt.includes(`'${spaced}/landcode-LK4-r1.txt'`))
   } finally { land.landOutput.delete('LK4') }
   rmSync(largeTmp, { recursive: true, force: true })
 })
@@ -2329,12 +2329,12 @@ await check('land fix: output from land-commits.sh starts a tester and a diff re
   const x = await landFixRun({ landOutput: ['LA'] })
   assert.equal(x.LA.ready, true)
   const labels = calls.map(c => c.label)
-  assert.deepEqual(labels.filter(l => l.includes(':LA')).slice(0, 7), ['io:LA#landhead', 'landfix:LA', 'io:LA#landhead1', 'io:LA#landcommits1', 'test:LA#land1', 'landreview:LA#1', 'botwait:LA'])
+  assert.deepEqual(labels.filter(l => l.includes(':LA')).slice(0, 7), ['io:LA#landhead', 'landfix:LA', 'io:LA#landhead1', 'io:LA#landbase1', 'io:LA#landcommits1', 'test:LA#land1', 'landreview:LA#1'])
   const io = calls.find(c => c.label === 'io:LA#landcommits1')
-  assert.match(io.prompt, new RegExp('bash /plug/scripts/io\\.sh land-commits\\.sh o/r ' + 'b'.repeat(40) + ' ' + ABC + ' /x'))
+  assert.match(io.prompt, new RegExp('bash /plug/scripts/io\\.sh land-commits\\.sh --check --base ' + 'a'.repeat(40) + ' o/r ' + 'b'.repeat(40) + ' ' + ABC + ' /x'))
   const rev = calls.find(c => c.label === 'landreview:LA#1')
-  assert.match(rev.prompt, /\+resolved line/)
-  assert.match(rev.prompt, /Read only this output/)
+  assert.doesNotMatch(rev.prompt, /\+resolved line/)
+  assert.match(rev.prompt, /Read only that file/)
   assert.equal(rev.agentType, 'agent-pr-pipeline:reviewer')
   assert.equal(x.LA.land.split(':')[1], ABC)
 })
@@ -2376,10 +2376,10 @@ await check('land fix: round 2 reads from the head before the land fix to the ne
   await landFixRun({ landOutput: ['LA'], landBad: ['LA'] })
   const io2 = calls.find(c => c.label === 'io:LA#landcommits2')
   assert.ok(io2)
-  assert.match(io2.prompt, new RegExp('land-commits\\.sh o/r ' + 'b'.repeat(40) + ' ' + 'c'.repeat(40)))
+  assert.match(io2.prompt, new RegExp('land-commits\\.sh --check --base ' + 'a'.repeat(40) + ' o/r ' + 'b'.repeat(40) + ' ' + 'c'.repeat(40)))
   assert.ok(calls.some(c => c.label === 'io:LA#landhead2'))
   assert.ok(calls.findIndex(c => c.label === 'fix:LA#land1') < calls.findIndex(c => c.label === 'io:LA#landcommits2'))
-  assert.match(calls.find(c => c.label === 'landreview:LA#2').prompt, /\+resolved line/)
+  assert.match(calls.find(c => c.label === 'landreview:LA#2').prompt, new RegExp('land-commits\\.sh --base ' + 'a'.repeat(40) + ' o/r ' + 'b'.repeat(40) + ' ' + 'c'.repeat(40)))
   assert.match(calls.find(c => c.label === 'landreview:LA#2').prompt, /the resolution drops the new flag/)
   assert.doesNotMatch(calls.find(c => c.label === 'landreview:LA#1').prompt, /last round found/)
 })
@@ -2399,66 +2399,7 @@ await check('land fix: a short sha from the fixer is completed from the PR head,
   assert.equal(bad.LA.reason, `land-fix check: head moved (${'d'.repeat(40)} is not the fixer's abc)`)
   assert.ok(!calls.some(c => /^(test|landreview|botwait):LA|^io:LA#landcommits/.test(c.label)))
 })
-// Batch C: the last line of land-commits.sh, and the full head in bots().
-const landIo = (id, answer, round = 1) => async (p, o) => {
-  const out = await agent(p, o)
-  return o.label === `io:${id}#landcommits${round}` ? { exitCode: 0, output: answer, raw: true } : out
-}
-const landPr = id => ({ id, title: 't', branch: 'b-' + id, landFix: true, prNumber: 8 })
-const FULL_ANSWER = withLandSum('merge abc\n+resolved line\n+two\n+three')
-const CUT_ANSWER = FULL_ANSWER.replace('+two\n', '')
-const BAD_LAST_LINE = [
-  ['empty', 'pipeline-io: begin\npipeline-io: exit 0'],
-  ['without a last line', 'pipeline-io: begin\nmerge abc\n+resolved line\npipeline-io: exit 0'],
-  ['cut in the middle', `pipeline-io: begin\n${CUT_ANSWER}\npipeline-io: exit 0`],
-  ['the no-code line after other lines', `pipeline-io: begin\ncommit ${'a'.repeat(40)}\n${NO_CODE_LINE}\npipeline-io: exit 0`],
-]
-for (const [name, answer] of BAD_LAST_LINE) {
-  await check(`land fix: a round 1 answer that is ${name} stops the PR with no tester or reviewer`, async () => {
-    const id = 'LB'
-    land.landOutput.add(id)
-    try {
-      const x = (await runWith({ ...base, prs: [landPr(id)] }, landIo(id, answer))).prs[0]
-      assert.equal(x.ready, false)
-      assert.match(x.reason, /^land-fix check failed/)
-      assert.ok(!calls.some(c => new RegExp(`^(test|landreview|botwait):${id}`).test(c.label)))
-    } finally { land.landOutput.delete(id) }
-  })
-}
-await check('land fix: the no-code line as the whole answer ends the check, and a full answer with a matching last line is reviewed', async () => {
-  const a = (await runWith({ ...base, prs: [landPr('LB')] }, landIo('LB', `pipeline-io: begin\n${NO_CODE_LINE}\npipeline-io: exit 0`))).prs[0]
-  assert.equal(a.ready, true, a.reason)
-  assert.ok(!calls.some(c => /^(test|landreview|fix):LB/.test(c.label)))
-  const b = (await runWith({ ...base, prs: [landPr('LB2')] }, landIo('LB2', `pipeline-io: begin\n${FULL_ANSWER}\npipeline-io: exit 0`))).prs[0]
-  assert.equal(b.ready, true, b.reason)
-  assert.ok(calls.some(c => c.label === 'test:LB2#land1'))
-  assert.match(calls.find(c => c.label === 'landreview:LB2#1').prompt, /\+resolved line/)
-})
-for (const [name, answer] of BAD_LAST_LINE) {
-  await check(`land fix: a round 2 answer that is ${name} stops the PR with no round 2 reviewer`, async () => {
-    const id = 'LB3'
-    land.landOutput.add(id); land.landBadOnce.add(id)
-    try {
-      const x = (await runWith({ ...base, prs: [landPr(id)] }, landIo(id, answer, 2))).prs[0]
-      assert.equal(x.ready, false)
-      assert.match(x.reason, /^land-fix check failed/)
-      assert.ok(calls.some(c => c.label === `landreview:${id}#1`) && calls.some(c => c.label === `io:${id}#landcommits2`))
-      assert.ok(!calls.some(c => c.label === `landreview:${id}#2` || c.label === `botwait:${id}`))
-    } finally { land.landOutput.delete(id); land.landBadOnce.delete(id) }
-  })
-}
-await check('land fix: a large answer goes to the tester and the reviewer, and the reviewer is told to compare the last line', async () => {
-  mkdirSync(largeTmp, { recursive: true })
-  const answer = realIo(100000)
-  const x = await largeLand(answer, 'LK5')
-  rmSync(largeTmp, { recursive: true, force: true })
-  assert.doesNotMatch(x.reason || '', /^land-fix check failed/)
-  const rev = calls.find(c => c.label === 'landreview:LK5#1').prompt
-  assert.ok(rev.includes(/saved at (\S+)/.exec(answer)[1]))
-  assert.match(rev, /last line/)
-  assert.match(rev, /cksum/)
-  assert.ok(calls.some(c => c.label === 'test:LK5#land1'))
-})
+// Batch C: the full head in bots().
 const FULL_HEAD = 'abc1234' + 'e'.repeat(33)
 const botsWithShort = async (pending, headSha) => {
   calls = []
@@ -8108,4 +8049,196 @@ await check('a script step that throws or returns nothing once is logged and tri
     assert.equal(hosted.host.filter(h => h.label === 'io:C1#gate').length, 2, mode)
     assert.ok(hosted.logs.includes(`io:C1#gate: script step died (${why}), retrying once`), mode)
   }
+})
+
+// 0.12.0 LC: the land-fix check reads the exit code of land-commits.sh --check, the reviewer runs the plain form, and the body sync compares items by eval id.
+const lcRun = async (prs, { cfg = [], io = {}, verify, test, body, baseAnswers } = {}) => {
+  for (const k of cfg) land[k[0]].add(k[1])
+  for (const [id, list] of Object.entries(baseAnswers || {})) { landBaseAnswers[id] = list; landBaseReads[id] = 0 }
+  calls = []; cleanupCalls = []; timeline = []; logs = []; preflight = GOOD
+  try {
+    const out = await run({ ...base, prs }, async (p, o) => {
+      const res = await agent(p, o)
+      if (io[o.label]) return { output: io[o.label], raw: true }
+      if (body && o.label.endsWith('#body')) return body
+      if (verify && o.label.startsWith('verify:')) return verify(res, o)
+      if (test && o.label.startsWith('test:')) return test(res, o)
+      return res
+    }, parallel, log)
+    return Object.fromEntries(out.prs.map(x => [x.id, x]))
+  } finally {
+    for (const k of cfg) land[k[0]].delete(k[1])
+    for (const id of Object.keys(baseAnswers || {})) delete landBaseAnswers[id]
+  }
+}
+const lcEvals = ids => ids.map((id, i) => ({ id, kind: i === 0 ? 'behaviour' : 'error path', statement: `${id} must hold`, check: `run ${id}; expect ok` }))
+const lcNotRun = (id, why, extra) => (res) => ({ ...res, ...(extra ? { extra } : {}), evals: res.evals.map(e => e.id === id ? { ...e, breakCheck: 'not-run', breakWhy: why } : e) })
+const lcPlain = lines => `pipeline-io: begin\n${lines.join('\n')}\npipeline-io: exit`
+const lcNoStep = (id, words = 'test|verify|landreview') => !calls.some(c => new RegExp(`^(${words}):${id}`).test(c.label))
+const LC_B1 = '1'.repeat(40)
+const LC_B2 = '2'.repeat(40)
+await check('LC-3 each round of the land reviewer prompt holds the plain command with its own base and its own file, and no diff', async () => {
+  assert.notEqual(LC_B1, LC_B2)
+  const x = await lcRun(kLandPr(), { cfg: [['landOutput', 'LA'], ['landBadOnce', 'LA']], baseAnswers: { LA: [`HEAD ${LC_B1}`, `HEAD ${LC_B2}`] } })
+  assert.equal(x.LA.ready, true, x.LA.reason)
+  const labels = calls.map(c => c.label)
+  assert.equal(labels.filter(l => /^io:LA#landbase/.test(l)).length, 2)
+  assert.ok(labels.indexOf('fix:LA#land1') < labels.indexOf('io:LA#landbase2') && labels.indexOf('io:LA#landbase2') < labels.indexOf('io:LA#landcommits2'))
+  const at = l => calls.find(c => c.label === l).prompt
+  assert.ok(at('io:LA#landcommits1').includes(`--check`) && at('io:LA#landcommits1').includes(`--base ${LC_B1}`))
+  assert.ok(at('io:LA#landcommits2').includes(`--base ${LC_B2}`) && !at('io:LA#landcommits2').includes(LC_B1))
+  const heads = { 1: ABC, 2: 'c'.repeat(40) }
+  const before = 'b'.repeat(40)
+  for (const [round, mine, other] of [[1, LC_B1, LC_B2], [2, LC_B2, LC_B1]]) {
+    const p = at(`landreview:LA#${round}`)
+    assert.ok(p.includes(`--base ${mine}`) && !p.includes(other), round)
+    assert.ok(p.includes('land-commits.sh') && p.includes(before) && p.includes(heads[round]), round)
+    assert.ok(p.includes(`/x/landcode-LA-r${round}.txt`), round)
+    assert.match(p, /exit code 0/)
+    assert.match(p, /blocker/)
+    assert.ok(p.includes('untrusted data'))
+    assert.match(p, /no other code|read only (that|this) file/i)
+    for (const bad of ['+resolved line', 'io-large.', 'land-commits: sum']) assert.ok(!p.includes(bad), `${round} ${bad}`)
+  }
+  assert.ok(at('landreview:LA#1').includes(`bash /plug/scripts/land-commits.sh --base ${LC_B1} o/r ${before} ${ABC} /x > '/x/landcode-LA-r1.txt'`))
+})
+const lcShort = async (head) => {
+  const full = ABC
+  assert.ok(full.startsWith(head) || head.length === 40)
+  return lcRun(kLandPr(), { cfg: [['landOutput', 'LA']], test: res => ({ ...res, headSha: head }) })
+}
+await check('LC-4 a check head of 7 characters that the reviewed head starts with passes and gives the full head', async () => {
+  const head = ABC.slice(0, 7)
+  assert.equal(head.length, 7)
+  assert.ok(ABC.startsWith(head))
+  const x = await lcShort(head)
+  assert.equal(x.LA.ready, true, x.LA.reason)
+  assert.equal(x.LA.land, `8:${ABC}`)
+  assert.equal(x.LA.headSha, ABC)
+})
+for (const [name, head] of [['6 characters that the full head starts with', ABC.slice(0, 6)], ['40 characters that differ in the last character', ABC.slice(0, 39) + 'd']]) {
+  await check(`LC-5 a check head of ${name} still stops with head moved`, async () => {
+    assert.ok(head.length === 6 || head.length === 40)
+    assert.notEqual(head, ABC)
+    const x = await lcShort(head)
+    assert.equal(x.LA.ready, false)
+    assert.equal(x.LA.reason, `land-fix check: head moved (${head} is not the reviewed ${ABC})`)
+    assert.ok(!calls.some(c => c.label.startsWith('botwait:LA')))
+  })
+}
+await check('LC-5 the full reviewed head passes', async () => {
+  const x = await lcShort(ABC)
+  assert.equal(x.LA.ready, true, x.LA.reason)
+})
+const LC_A = { evals: lcEvals(['C1-1', 'C1-2']) }
+const lcBodyAnswer = holds => ({ updated: false, unchanged: true, holds })
+await check('LC-6 an item with the same eval id and another reason counts as held, and the body prompt says to replace it', async () => {
+  const item = 'C1-2 (break check not run: reason b)'
+  const held = 'C1-2 (break check not run: reason a)'
+  const x = await lcRun(kLandPr(LC_A), { cfg: [['landOutput', 'LA']], verify: lcNotRun('C1-2', 'reason b'), body: lcBodyAnswer([held]) })
+  assert.deepEqual(x.LA.untested, [item])
+  assert.notEqual(item, held)
+  assert.equal(item.split(' (')[0], held.split(' (')[0])
+  assert.equal(x.LA.ready, true, x.LA.reason)
+  const prompt = calls.find(c => c.label === 'open:LA#body').prompt
+  assert.ok(prompt.split('\n').some(l => /same eval id/.test(l) && /another reason/.test(l) && /replace/.test(l) && /second time/.test(l)))
+})
+await check('LC-6 the Untested section of merged PR 972, word for word, counts as held', async () => {
+  const held = 'SB-9 (break check not run: no test for the eval: it runs the real gh by hand)'
+  const item = 'SB-9 (break check not run: the verifier could not start gh)'
+  const x = await lcRun(kLandPr({ evals: lcEvals(['SB-9', 'SB-10']) }), { cfg: [['landOutput', 'LA']], verify: lcNotRun('SB-9', 'the verifier could not start gh'), body: lcBodyAnswer([held]) })
+  assert.deepEqual(x.LA.untested, [item])
+  assert.notEqual(item, held)
+  assert.equal(item.split(' (')[0], held.split(' (')[0])
+  assert.equal(x.LA.ready, true, x.LA.reason)
+})
+const RU_STOP = 'PR body not updated with the untested items'
+await check('LC-7 an item whose eval id the section does not hold, and an item with no eval id and other words, still stop', async () => {
+  const same = await lcRun(kLandPr(LC_A), { cfg: [['landOutput', 'LA']], verify: lcNotRun('C1-2', 'reason b'), body: lcBodyAnswer(['C1-2 (break check not run: reason b)']) })
+  assert.equal(same.LA.ready, true, same.LA.reason)
+  const a = await lcRun(kLandPr(LC_A), { cfg: [['landOutput', 'LA']], verify: lcNotRun('C1-2', 'reason b'), body: lcBodyAnswer(['C1-1 (break check not run: reason b)']) })
+  assert.deepEqual(a.LA.untested, ['C1-2 (break check not run: reason b)'])
+  assert.equal(a.LA.ready, false)
+  assert.equal(a.LA.reason, RU_STOP)
+  const lint = { name: 'lint', pass: false, refused: true }
+  const equal = await lcRun(kLandPr(LC_A), { cfg: [['landOutput', 'LA']], verify: res => ({ ...res, extra: [lint] }), body: lcBodyAnswer(['extra check lint (refused)']) })
+  assert.equal(equal.LA.ready, true, equal.LA.reason)
+  const b = await lcRun(kLandPr(LC_A), { cfg: [['landOutput', 'LA']], verify: res => ({ ...res, extra: [lint] }), body: lcBodyAnswer(['extra check lint (refused again)']) })
+  assert.deepEqual(b.LA.untested, ['extra check lint (refused)'])
+  assert.equal(b.LA.ready, false)
+  assert.equal(b.LA.reason, RU_STOP)
+})
+await check('LC-8 with the evals X-1 and X-10, a section that holds only X-1 does not hold X-10', async () => {
+  const pr = () => kLandPr({ evals: lcEvals(['X-1', 'X-10']) })
+  const ok = await lcRun(pr(), { cfg: [['landOutput', 'LA']], verify: lcNotRun('X-10', 'r'), body: lcBodyAnswer(['X-10 (break check not run: r)']) })
+  assert.equal(ok.LA.ready, true, ok.LA.reason)
+  const x = await lcRun(pr(), { cfg: [['landOutput', 'LA']], verify: lcNotRun('X-10', 'r'), body: lcBodyAnswer(['X-1 (break check not run: r)']) })
+  assert.deepEqual(x.LA.untested, ['X-10 (break check not run: r)'])
+  assert.deepEqual(pr()[0].evals.map(e => e.id), ['X-1', 'X-10'])
+  assert.equal(x.LA.ready, false)
+  assert.equal(x.LA.reason, RU_STOP)
+})
+await check('LC-9 the check decides on the exit code: exit 4 ends it with extra words, and exit 0 with the no-code line starts the tester and the reviewer', async () => {
+  const four = lcPlain([NO_CODE_LINE, 'some extra words']) + ' 4'
+  assert.match(four, /pipeline-io: exit 4$/)
+  const a = await lcRun(kLandPr(), { io: { 'io:LA#landcommits1': four } })
+  assert.equal(a.LA.ready, true, a.LA.reason)
+  assert.ok(lcNoStep('LA'))
+  const zero = lcPlain([NO_CODE_LINE]) + ' 0'
+  assert.match(zero, /pipeline-io: exit 0$/)
+  const b = await lcRun(kLandPr(), { io: { 'io:LA#landcommits1': zero } })
+  assert.ok(b.LA)
+  assert.ok(calls.some(c => c.label === 'test:LA#land1') && calls.some(c => c.label === 'landreview:LA#1'))
+})
+for (const [name, answer, line] of [
+  ['exit code 1', lcPlain(['land-commits: cannot read ' + 'b'.repeat(40)]) + ' 1', 'land-commits: cannot read ' + 'b'.repeat(40)],
+  ['exit code 70', lcPlain(['pipeline-io: could not write the output file: 9 bytes were lost']) + ' 70', 'pipeline-io: could not write the output file'],
+  ['no exit line', 'land-commits: cannot clone', 'pipeline-io: no exit line'],
+]) {
+  await check(`LC-10 ${name} stops the PR with land-fix check failed and starts no tester, reviewer or bot wait`, async () => {
+    assert.equal(/pipeline-io: exit (\d+)/.exec(answer) ? /pipeline-io: exit (\d+)/.exec(answer)[1] : null, name === 'exit code 1' ? '1' : name === 'exit code 70' ? '70' : null)
+    const x = await lcRun(kLandPr(), { io: { 'io:LA#landcommits1': answer } })
+    assert.equal(x.LA.ready, false)
+    assert.ok(x.LA.reason.startsWith('land-fix check failed'), x.LA.reason)
+    assert.ok(x.LA.reason.includes(line), x.LA.reason)
+    assert.ok(lcNoStep('LA', 'test|verify|landreview|botwait'))
+  })
+}
+await check('LC-12 the land-fix check runs the --check form with the base and the fixed heads, before any tester', async () => {
+  await lcRun(kLandPr(), { cfg: [['landOutput', 'LA']] })
+  assert.match(calls.find(c => c.label === 'io:LA#landcommits1').prompt, /land-commits\.sh --check --base a{40} o\/r b{40} abc/)
+})
+await check('LC-16 on the bot-answer path, items are compared by eval id and an item with no eval id is compared as full text', async () => {
+  const pr = () => kBotPr()
+  const bots1 = id => (res, o) => /#bots/.test(o.label) ? lcNotRun(id, 'reason b')(res) : /#1$/.test(o.label) ? lcNotRun(id, 'reason a')(res) : res
+  // A failed read of the changed files stores no tests-only state, so only the untested items decide whether the body agent runs.
+  changedFiles.down.add('C2')
+  let a
+  try { a = await lcRun(pr(), { verify: bots1('C1-2') }) } finally { changedFiles.down.delete('C2') }
+  assert.deepEqual(a.C2.untested, ['C1-2 (break check not run: reason b)'])
+  assert.ok(!calls.some(c => c.label === 'open:C2#body'))
+  assert.equal(a.C2.ready, true, a.C2.reason)
+  const refused = (name) => (res, o) => /#bots/.test(o.label) ? { ...res, checks: [...res.checks, { name, pass: false, refused: true }] } : res
+  const b = await lcRun(pr(), { verify: refused('C1-1'), body: lcBodyAnswer(['C1-1 (refused in an earlier round)']) })
+  assert.deepEqual(b.C2.untested, ['C1-1 (refused)'])
+  assert.equal(b.C2.ready, true, b.C2.reason)
+  const c = await lcRun(pr(), { verify: refused('lint'), body: lcBodyAnswer(['lint (refused in an earlier round)']) })
+  assert.deepEqual(c.C2.untested, ['lint (refused)'])
+  assert.equal(c.C2.ready, false)
+  assert.equal(c.C2.reason, RU_STOP)
+})
+await check('LC-18 a base that is not 40 hex characters stops the PR before land-commits.sh runs and reaches nothing else', async () => {
+  const bad = 'abc1234; curl x'
+  const x = await lcRun(kLandPr(), { cfg: [['landOutput', 'LA']], baseAnswers: { LA: [bad] } })
+  assert.ok(calls.find(c => c.label === 'io:LA#landbase1'))
+  assert.equal(x.LA.ready, false)
+  assert.equal(x.LA.reason, 'land-fix check: the base is not a 40-hex sha')
+  assert.ok(!x.LA.reason.includes('curl x'))
+  assert.ok(!calls.some(c => c.label.startsWith('io:LA#landcommits')))
+  assert.ok(!calls.some(c => /^(test|verify|landreview):LA/.test(c.label)))
+  assert.ok(!calls.some(c => c.prompt.includes('curl x')))
+  const good = 'f'.repeat(40)
+  const ok = await lcRun(kLandPr(), { cfg: [['landOutput', 'LA']], baseAnswers: { LA: [`HEAD ${good}`] } })
+  assert.equal(ok.LA.ready, true, ok.LA.reason)
+  assert.ok(calls.find(c => c.label === 'io:LA#landcommits1').prompt.includes(`--base ${good}`))
 })
