@@ -669,7 +669,7 @@ test('release: a bad --hand-merged list is a usage error before any call, and a 
   assert.deepEqual(JSON.parse(readFileSync(join(s.fx, `${P}__compare__${TAG}...${HEAD}.json`), 'utf8')).commits.map((c) => c.sha), [C1])
   assert.deepEqual(JSON.parse(readFileSync(join(s.fx, `${P}__commits__${C1}__pulls.json`), 'utf8')).map((p) => p.number), [5])
   const r = release(s, '--hand-merged', '4')
-  refused(r, /#4/)
+  refused(r, /MISSING: since v0\.2\.0: #4 is not a PR in the range, so --hand-merged does not apply/)
   assert.equal(release(s, '--hand-merged', '5').code, 0)
 })
 

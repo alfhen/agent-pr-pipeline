@@ -14,7 +14,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1; shift ;;
     --hand-merged)
-      [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+(,[0-9]+)*$ ]] || usage
+      [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]{1,9}(,[0-9]{1,9})*$ ]] || usage
       IFS=, read -r -a nums <<<"$2"
       for x in "${nums[@]}"; do hand+=("$((10#$x))"); done
       shift 2 ;;
@@ -135,6 +135,8 @@ else
           if [ "$(jq -r --arg u "$user" '.merged_at != null and .merged_by.login == $u and .merged_by.type == "User"' <<<"$pj" 2>/dev/null)" = true ]; then
             ok "#$num merged by hand, named by the maintainer"; continue
           fi
+          who=$(jq -r '"\(.merged_by.login // "nobody") (\(.merged_by.type // "none"))"' <<<"$pj" 2>/dev/null)
+          bad+=("#$num has no merge-cleared comment by $user, and it was named, but GitHub shows it merged by ${who:-an unknown account}, not by $user as a User"); continue
         fi
         norec+=("#$num"); bad+=("#$num has no merge-cleared comment by $user"); continue
       fi
@@ -175,7 +177,7 @@ if [ "$(tr '[:upper:]' '[:lower:]' <<<"$R")" = "$pluginRepo" ]; then
   else miss ".claude-plugin/releases.txt does not start with v$version at ${sha:0:7}"; fi
 fi
 
-if [ ${#norec[@]} -gt 0 ]; then echo "release.sh: ${norec[*]} has no merge-cleared record: the maintainer must name each PR merged by hand with --hand-merged"; fi
+if [ ${#norec[@]} -gt 0 ]; then echo "release.sh: no merge-cleared record for ${norec[*]}: the maintainer must name each PR merged by hand with --hand-merged"; fi
 if [ ${#missing[@]} -gt 0 ]; then echo "release.sh: NOT released: ${#missing[@]} check(s) missing"; exit 1; fi
 echo "release: v$version on $R, target ${sha}"
 [ "$dry" = 1 ] && { echo "dry run: no release made"; exit 0; }
