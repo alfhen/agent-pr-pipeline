@@ -1,19 +1,33 @@
 #!/bin/bash
-# usage: release.sh [--dry-run] <owner/repo> <version>
+# usage: release.sh [--dry-run] [--hand-merged <n>[,<n>...]] <owner/repo> <version>
 # Makes a release through the REST releases API, only when every check passes: autoRelease is true in
 # .github/pipeline.json on the default branch, a workflow has a release or tag trigger, the default
 # branch is green, a tag exists, every commit since the last tag came from a merged PR with a trusted
 # merge-cleared comment for that PR's head (see trusted-comment.jq), and each manifest at the checked sha
 # has the release version. In the plugin's own repo, .claude-plugin/files.txt must match the tree (manifest.sh). The main session runs this after the last wave landed. It never publishes a package.
 # --dry-run prints each check and the release it would make, and calls no write endpoint.
-dry=0
-[ "$1" = "--dry-run" ] && { dry=1; shift; }
+# --hand-merged accepts a PR in the range that has no merge-cleared comment, only when the maintainer named its number and
+# GET /repos/<repo>/pulls/<n> shows it merged by the GET /user login as a User. It never overrides a record (two, or one for another head).
+dry=0; hand=()
+usage() { echo "usage: release.sh [--dry-run] [--hand-merged <n>[,<n>...]] <owner/repo> <version>"; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry=1; shift ;;
+    --hand-merged)
+      [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+(,[0-9]+)*$ ]] || usage
+      IFS=, read -r -a nums <<<"$2"
+      for x in "${nums[@]}"; do hand+=("$((10#$x))"); done
+      shift 2 ;;
+    *) break ;;
+  esac
+done
 R=$1; version=${2#v}
-[[ "$R" == */* && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || { echo "usage: release.sh [--dry-run] <owner/repo> <version>"; exit 2; }
+[[ $# -eq 2 && "$R" == */* && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || usage
 here=$(dirname "$0")
 PREFIX='<!-- pipeline:merge-cleared'
 cleared="^$PREFIX (auto|person) ([0-9a-f]{40}) -->\$"
 missing=()
+norec=(); seen=" "
 ok() { echo "ok: $*"; }
 miss() { echo "MISSING: $*"; missing+=("$*"); }
 stop() { echo "release.sh: cannot go on: $*"; exit 1; }
@@ -110,12 +124,23 @@ else
       cp=$(gh api "repos/$R/commits/$c/pulls" 2>"$errf") || stop "cannot read the pull requests of ${c:0:7} ($(why "$cp"))"
       read -r num head <<<"$(jq -r --arg c "$c" '[.[] | select(.merged_at != null and .merge_commit_sha == $c)] | if length == 1 then "\(.[0].number) \(.[0].head.sha)" else "" end' <<<"$cp")"
       [ -n "$num" ] || { bad+=("${c:0:7} has no merged PR"); continue; }
+      seen+="$num "
       cm=$(gh api --paginate --slurp "repos/$R/issues/$num/comments" 2>"$errf") || stop "cannot read the comments of #$num ($(why "$cm"))"
       body=$(jq -c 'add // []' <<<"$cm" | jq -r --arg prefix "$PREFIX" --arg user "$user" -f "$here/trusted-comment.jq" 2>/dev/null) \
         || { bad+=("#$num has two merge-cleared comments"); continue; }
-      [[ "$body" =~ $cleared ]] || { bad+=("#$num has no merge-cleared comment by $user"); continue; }
+      if ! [[ "$body" =~ $cleared ]]; then
+        named=0; for x in ${hand[@]+"${hand[@]}"}; do [ "$x" = "$num" ] && named=1; done
+        if [ "$named" = 1 ]; then
+          pj=$(gh api "repos/$R/pulls/$num" 2>"$errf") || stop "cannot read PR #$num ($(why "$pj"))"
+          if [ "$(jq -r --arg u "$user" '.merged_at != null and .merged_by.login == $u and .merged_by.type == "User"' <<<"$pj" 2>/dev/null)" = true ]; then
+            ok "#$num merged by hand, named by the maintainer"; continue
+          fi
+        fi
+        norec+=("#$num"); bad+=("#$num has no merge-cleared comment by $user"); continue
+      fi
       [ "${BASH_REMATCH[2]}" = "$head" ] || bad+=("#$num: the merge-cleared comment is for ${BASH_REMATCH[2]:0:7}, the merged head is ${head:0:7}")
     done
+    for x in ${hand[@]+"${hand[@]}"}; do [[ "$seen" == *" $x "* ]] || bad+=("#$x is not a PR in the range, so --hand-merged does not apply"); done
     if [ ${#bad[@]} -eq 0 ]; then ok "all $n commits since $last came from PRs with a merge-cleared record"
     else for b in "${bad[@]}"; do miss "since $last: $b"; done; fi
   fi
@@ -150,6 +175,7 @@ if [ "$(tr '[:upper:]' '[:lower:]' <<<"$R")" = "$pluginRepo" ]; then
   else miss ".claude-plugin/releases.txt does not start with v$version at ${sha:0:7}"; fi
 fi
 
+if [ ${#norec[@]} -gt 0 ]; then echo "release.sh: ${norec[*]} has no merge-cleared record: the maintainer must name each PR merged by hand with --hand-merged"; fi
 if [ ${#missing[@]} -gt 0 ]; then echo "release.sh: NOT released: ${#missing[@]} check(s) missing"; exit 1; fi
 echo "release: v$version on $R, target ${sha}"
 [ "$dry" = 1 ] && { echo "dry run: no release made"; exit 0; }
