@@ -436,7 +436,7 @@ All paths are under `${CLAUDE_PLUGIN_ROOT}`.
 - `scripts/plugin-version.sh`: compares the running version and the `pluginRoot` version with the latest release, prints `WARN` lines or `OK`, and only reads.
 - `scripts/role-files.sh`: compares the `agents/*.md` files of two plugin folders byte for byte, leaves out the release line of `goals-preflight.md`, prints `ROLES SAME`, `ROLES DIFFER <names>` or `ROLES MISSING <folder>`, and only reads. The version PR writes the line `Role files of release <version>.` in `agents/goals-preflight.md`.
 - `scripts/semver.sh`: the one place that orders versions.
-- `scripts/release.sh`: make a release when every check passes, or print what is missing (`--dry-run` calls no write endpoint).
+- `scripts/release.sh`: make a release when every check passes, or print what is missing (`--dry-run` calls no write endpoint; `--hand-merged` accepts a hand-merged PR the maintainer named).
 - `scripts/bot-status.sh`: the bot wait's one-shot status (`approvedBy`, `seenHead`, `finishedOnHead`, `pending`, `openThreads`, `reviewBodies`), using `bot-approval.jq`.
 - `scripts/ci-state.jq`: the one rule for the CI state of a head. It takes the check runs and commit statuses of one head and prints `state` (`success`, `pending`, `failure` or `noRuns`), `failed`, `failedRuns`, `pending` and `noRuns`.
 - `scripts/wait-bots.sh`: polls `bot-status.sh` once a minute for up to 9 minutes in one command, and prints the last status with `timedOut`.

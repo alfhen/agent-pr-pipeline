@@ -88,7 +88,7 @@ The local routine is replaced by the cloud routines once it is retired (docs/clo
 - The `ci` workflow also runs `scripts/check-version.sh`. The manifest version must be semantic and, in a PR that changes it, higher than the latest tag.
 - The `release` workflow runs when a release is published. It runs the simulation and checks that the manifest version matches the tag.
 - `.github/pipeline.json` lists the gated paths of this repo, its `knownFlakes`, `ciChecks` and `autoRelease`. A PR that touches a gated path is merged by the maintainer, never by an agent. `templates/pipeline.json` is the starting file for another repo.
-- `scripts/release.sh` makes a release from the main session after the last wave. It runs only when `autoRelease` is true and its checks pass. The skill lists the checks. It refuses until a tag exists, so the maintainer makes the first release. It never publishes a package: the repo's CI does that.
+- `scripts/release.sh` makes a release from the main session after the last wave. It runs only when `autoRelease` is true and its checks pass. The skill lists the checks. It refuses until a tag exists, so the maintainer makes the first release. A PR merged by hand has no merge record: the maintainer can name its number with `--hand-merged`. It never publishes a package: the repo's CI does that.
 
 ## Explainer
 
