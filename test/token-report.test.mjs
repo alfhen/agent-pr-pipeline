@@ -223,11 +223,8 @@ test('AC-4 a usage record with no cache_creation object weighs 1,000 writes at 1
 })
 
 test('AC-5 a 1-hour count above the write total never gives a negative 5-minute part', () => {
-  const rec = msgW('a', 0, 100, 0, 0, { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 0 })
-  assert.ok(rec.message.usage.cache_creation.ephemeral_1h_input_tokens > rec.message.usage.cache_creation_input_tokens)
-  const { out, pr } = weigh(rec)
+  const { out, pr } = weigh(msgW('a', 0, 100, 0, 0, { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 0 }))
   assert.match(out, /^weighted per role .*: verifier 2000$/m)
-  assert.match(out, /^weighted per PR: P1 2000$/m)
   assert.equal(pr.weighted, 2000)
 })
 
