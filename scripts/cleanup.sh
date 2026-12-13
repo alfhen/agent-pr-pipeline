@@ -17,6 +17,9 @@
 # written and read back, and after a fresh snapshot equals the first one. A small window remains after that snapshot: it spans the checks
 # that follow (the temporary folder, the 7-day recheck, nested repos, ignored files, submodule state, worktree refs and HEAD) up to the removal, and an edit
 # in it is lost. It is accepted: the worktree had no change for 7 days.
+# A clean or dirty worktree is kept with "converted files" when a file may hold other bytes on disk than Git stores: a file with a filter or
+# working-tree-encoding attribute (a repo with LFS content keeps its worktrees), or a candidate whose ids differ. A candidate is a regular file
+# with a conversion attribute, or any regular file under core.autocrlf. Three ids must be the same: hash-object with and without filters, and the blob id.
 # sweep also cleans the temp folders that init listed in <home>/tmp-folders.txt. A listed temp folder is removed only when it has the marker,
 # refused says no, nothing in it changed for 7 days and it holds only git checkouts and loose files (the logs and scripts the agents write there). A plain sub-folder or a link keeps it. A write between the 7-day
 # check and the removal can be lost. It is accepted for the same reason: the folder had no change for 7 days.
@@ -215,36 +218,79 @@ hidden_changes() {
   out=$(git -C "$1" ls-files -v 2>/dev/null) || return 0
   printf '%s\n' "$out" | grep -q '^[a-zS] '
 }
-# converted_files: 0 when a tracked or untracked file has an attribute that makes Git convert its content.
+# converted_files: 0 when a file of the worktree may hold other bytes on disk than Git stores for it, or when a read fails.
+# Candidates are the regular tracked and untracked files that a conversion could touch: a file with a conversion attribute, or every
+# file under core.autocrlf. A symlink, a gitlink and a file deleted on disk are not candidates, because Git converts none of them.
+# A filter or working-tree-encoding attribute always counts: a filter driver is outside code, and an encoding can lose a character that
+# encodes back to itself, so no id shows it. Any other candidate is not converted only when three ids are the same: hash-object with
+# filters, hash-object with --no-filters, and for a tracked file the blob id of the index. A file that was edited keeps the worktree too.
 converted_files() {
-  local found ac rc lst recs
-  # core.autocrlf rewrites line ends in both snapshots, so no tree comparison can show that the original bytes come back. The exit status
-  # of the raw lookup tells unset (1) from present, because a bare key prints nothing and exits 0. Git reads a present key that is not
-  # input through the typed lookup, which must print false; any other result counts as set.
-  ac=$(git -C "$1" config --get core.autocrlf 2>/dev/null); rc=$?
+  local wt=$1 ac rc stg oth lst recs cand exp h1 h2 n i all=0 path mode sha stage meta a v nc cur rec cnt
+  local -a P B
+  # The exit status of the raw lookup tells unset (1) from present, because a bare key prints nothing and exits 0. Git reads a present
+  # key that is not input through the typed lookup, which must print false; any other result counts as set.
+  ac=$(git -C "$wt" config --get core.autocrlf 2>/dev/null); rc=$?
   if [ "$rc" -ne 1 ]; then
     [ "$rc" -eq 0 ] || return 0
-    [ "$(printf '%s' "$ac" | tr 'A-Z' 'a-z')" = input ] && return 0
-    ac=$(git -C "$1" config --type=bool --get core.autocrlf 2>/dev/null) || return 0
-    [ "$ac" = false ] || return 0
+    if [ "$(printf '%s' "$ac" | tr 'A-Z' 'a-z')" = input ]; then all=1
+    else
+      ac=$(git -C "$wt" config --type=bool --get core.autocrlf 2>/dev/null) || return 0
+      [ "$ac" = false ] || all=1
+    fi
   fi
-  # Each read goes to a file so that a failed read keeps the worktree: a pipe would hide the exit status and treat "no records" as "no conversion".
-  lst=$(mktemp) || return 0; recs=$(mktemp) || { rm -f "$lst"; return 0; }
-  # Every tracked file is read, not only the changed ones: a lossy clean filter makes a file look clean while its bytes differ from the commit.
-  if git -C "$1" ls-files -z >"$lst" 2>/dev/null &&
-     git -C "$1" ls-files -z --others --exclude-standard >>"$lst" 2>/dev/null &&
-     git -C "$1" check-attr --stdin -z filter working-tree-encoding text eol crlf ident <"$lst" >"$recs" 2>/dev/null; then
-    # crlf is the legacy name of text and eol: crlf=input converts like eol=lf.
-    found=$(while IFS= read -r -d '' _f && IFS= read -r -d '' a && IFS= read -r -d '' v; do
-      if [ "$v" = unspecified ] || { [ "$v" = unset ] && { [ "$a" = text ] || [ "$a" = crlf ]; }; }; then continue; fi
-      echo 1; break
-    done <"$recs")
-    rm -f "$lst" "$recs"
-    [ -n "$found" ]
-  else
-    rm -f "$lst" "$recs"
-    return 0
-  fi
+  # Each read goes to a file so that a failed read keeps the worktree: a pipe would hide the exit status.
+  stg=$(mktemp) || return 0; oth=$(mktemp) || { rm -f "$stg"; return 0; }
+  lst=$(mktemp) || { rm -f "$stg" "$oth"; return 0; }; recs=$(mktemp) || { rm -f "$stg" "$oth" "$lst"; return 0; }
+  cand=$(mktemp) || { rm -f "$stg" "$oth" "$lst" "$recs"; return 0; }; exp=$(mktemp) || { rm -f "$stg" "$oth" "$lst" "$recs" "$cand"; return 0; }
+  h1=$(mktemp) || { rm -f "$stg" "$oth" "$lst" "$recs" "$cand" "$exp"; return 0; }; h2=$(mktemp) || { rm -f "$stg" "$oth" "$lst" "$recs" "$cand" "$exp" "$h1"; return 0; }
+  cc_done() { rm -f "$stg" "$oth" "$lst" "$recs" "$cand" "$exp" "$h1" "$h2"; return "$1"; }
+  git -C "$wt" ls-files -s -z >"$stg" 2>/dev/null || { cc_done 0; return 0; }
+  git -C "$wt" ls-files -z --others --exclude-standard >"$oth" 2>/dev/null || { cc_done 0; return 0; }
+  n=0
+  while IFS= read -r -d '' rec; do
+    meta=${rec%%$'\t'*}; path=${rec#*$'\t'}
+    read -r mode sha stage <<<"$meta"
+    [ "$stage" = 0 ] || { cc_done 0; return 0; }
+    case "$mode" in 100644|100755) ;; *) continue ;; esac
+    { [ -f "$wt/$path" ] && [ ! -L "$wt/$path" ]; } || continue
+    P[n]=$path; B[n]=$sha; n=$((n + 1)); printf '%s\0' "$path" >>"$lst"
+  done <"$stg"
+  while IFS= read -r -d '' path; do
+    { [ -f "$wt/$path" ] && [ ! -L "$wt/$path" ]; } || continue
+    P[n]=$path; B[n]=-; n=$((n + 1)); printf '%s\0' "$path" >>"$lst"
+  done <"$oth"
+  [ "$n" -gt 0 ] || { cc_done 1; return; }
+  git -C "$wt" check-attr --stdin -z filter working-tree-encoding text eol crlf ident <"$lst" >"$recs" 2>/dev/null || { cc_done 0; return 0; }
+  # One record is a path, an attribute and a value. The six attributes of a path come in a row, in the order asked.
+  i=0; cnt=0; nc=0
+  while IFS= read -r -d '' _f && IFS= read -r -d '' a && IFS= read -r -d '' v; do
+    cnt=$((cnt + 1))
+    if [ "$v" != unspecified ]; then
+      case "$a" in
+        filter|working-tree-encoding) cc_done 0; return 0 ;;
+        # crlf is the legacy name of text and eol: crlf=input converts like eol=lf. An unset text or crlf means no conversion.
+        text|crlf) [ "$v" = unset ] || nc=1 ;;
+        *) nc=1 ;;
+      esac
+    fi
+    if [ $((cnt % 6)) -eq 0 ]; then
+      path=${P[i]}
+      if [ "$all" = 1 ] || [ "$nc" = 1 ]; then
+        # --stdin-paths reads one path per line, drops a final carriage return and unquotes a path that starts with a double quote.
+        case "$path" in *$'\n'*|*$'\r'|'"'*) cc_done 0; return 0 ;; esac
+        printf '%s\n' "$path" >>"$cand"; printf '%s\n' "${B[i]}" >>"$exp"
+      fi
+      i=$((i + 1)); nc=0
+    fi
+  done <"$recs"
+  [ "$cnt" -eq $((n * 6)) ] || { cc_done 0; return 0; }
+  [ -s "$cand" ] || { cc_done 1; return; }
+  git -C "$wt" hash-object --stdin-paths <"$cand" >"$h1" 2>/dev/null || { cc_done 0; return 0; }
+  git -C "$wt" hash-object --no-filters --stdin-paths <"$cand" >"$h2" 2>/dev/null || { cc_done 0; return 0; }
+  n=$(wc -l <"$cand"); [ "$(wc -l <"$h1")" -eq "$n" ] && [ "$(wc -l <"$h2")" -eq "$n" ] && [ "$(wc -l <"$exp")" -eq "$n" ] || { cc_done 0; return 0; }
+  # An untracked file has no blob (-), so two ids decide.
+  if paste -d' ' "$exp" "$h1" "$h2" | awk 'NF != 3 || $2 != $3 || ($1 != "-" && $1 != $2) { bad = 1 } END { exit bad }'; then cc_done 1; return; fi
+  cc_done 0; return 0
 }
 # staged_changes: 0 when a file differs in the index from HEAD and from the working tree. The patch cannot hold such a file.
 staged_changes() {

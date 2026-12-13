@@ -164,6 +164,11 @@ case "$FAKE_GIT_MODE" in
   reflogfail)if has " reflog "; then echo "fake git: reflog failed" >&2; exit 1; fi ;;
   onrevlist) if has " rev-list "; then fire && hook; fi ;;
   onpatch) if has " diff " && has "--cached" && has "--binary"; then fire && hook; fi ;;
+  hashfail) if has " hash-object " && ! has "--no-filters"; then : > "$FAKE_GIT_DONE"; echo "fake git: hash-object failed" >&2; exit 1; fi ;;
+  hashnffail) if has " hash-object " && has "--no-filters"; then : > "$FAKE_GIT_DONE"; echo "fake git: hash-object failed" >&2; exit 1; fi ;;
+  stagezfail) if has " ls-files " && { has " -s " || has "--stage"; } && has " -z "; then : > "$FAKE_GIT_DONE"; echo "fake git: ls-files failed" >&2; exit 1; fi ;;
+  hashdrop) if has " hash-object " && ! has "--no-filters"; then : > "$FAKE_GIT_DONE"; "$REAL_GIT" "$@" | sed '$d'; exit "\${PIPESTATUS[0]}"; fi ;;
+  hashnfdrop) if has " hash-object " && has "--no-filters"; then : > "$FAKE_GIT_DONE"; "$REAL_GIT" "$@" | sed '$d'; exit "\${PIPESTATUS[0]}"; fi ;;
 esac
 exec "$REAL_GIT" "$@"
 `)
@@ -1263,6 +1268,170 @@ test('a dirty worktree whose only converting file looks clean is kept with conve
   assertKept(r, w.path, 'converted files')
   assert.ok(!hasLine(r, /^ARCHIVED/) && !hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
   assert.equal(archived(t).length, 0); assert.equal(readFileSync(join(w.path, 'f.lossy'), 'utf8'), 'keep\nSECRET\n')
+})
+
+// ---- converted files: the sweep reads ids of the candidate files (0.12.0 TF) ----
+const commitAll = (t, msg) => { must(t.repo, 'add', '.'); must(t.repo, 'commit', '-qm', msg); must(t.repo, 'push', '-q', 'origin', 'main') }
+const textAuto = t => { writeFileSync(join(t.repo, '.gitattributes'), '* text=auto\n'); commitAll(t, 'text auto') }
+const gone = (t, w) => { assert.ok(!existsSync(w.path)); assert.ok(!branches(t).includes(w.branch)) }
+const notRemoved = (r, w) => assert.ok(!hasLine(r, new RegExp(`^REMOVED ${esc(w.path)}`)), r.out)
+
+test('a clean worktree of a repo with text=auto and LF files is removed', () => {
+  const t = build(); textAuto(t)
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  assert.equal(must(w.path, 'check-attr', 'text', 'work'), 'work: text: auto')
+  const r = sweep(t)
+  assertRemoved(r, w.path); assert.ok(!hasLine(r, /converted files/), r.out); assert.ok(!existsSync(w.path))
+})
+test('a repo with text=auto and one tracked file with CRLF ends on disk keeps the worktree', () => {
+  const t = build(); must(t.repo, 'config', 'core.eol', 'crlf'); textAuto(t)
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  assert.ok(readFileSync(join(w.path, 'a.txt'), 'utf8').includes('\r\n'))
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); notRemoved(r, w)
+})
+test('a file with a required clean filter that fails keeps the worktree', () => {
+  const t = build()
+  writeFileSync(join(t.repo, 'x.dat'), 'dat\n'); commitAll(t, 'dat')
+  writeFileSync(join(t.repo, '.gitattributes'), '*.dat filter=bad\n'); commitAll(t, 'attr')
+  const flag = join(t.dir, 'fail-clean')
+  must(t.repo, 'config', 'filter.bad.required', 'true'); must(t.repo, 'config', 'filter.bad.smudge', 'cat')
+  must(t.repo, 'config', 'filter.bad.clean', `if [ -e ${flag} ]; then exit 1; fi; cat`)
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  must(w.path, 'status', '--porcelain'); writeFileSync(flag, '')
+  assert.equal(must(w.path, 'check-attr', 'filter', 'x.dat'), 'x.dat: filter: bad')
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files')
+})
+test('a file with a filter driver that changes bytes keeps the worktree', () => {
+  const t = build()
+  must(t.repo, 'config', 'filter.up.clean', 'tr a-z A-Z'); must(t.repo, 'config', 'filter.up.smudge', 'tr A-Z a-z')
+  writeFileSync(join(t.repo, '.gitattributes'), '*.dat filter=up\n'); writeFileSync(join(t.repo, 'x.dat'), 'banana\n'); commitAll(t, 'up')
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  assert.equal(must(w.path, 'check-attr', 'filter', 'x.dat'), 'x.dat: filter: up')
+  assert.equal(readFileSync(join(w.path, 'x.dat'), 'utf8'), 'banana\n')
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files')
+})
+test('core.autocrlf=input with only LF files removes a clean worktree', () => {
+  const t = build(); must(t.repo, 'config', 'core.autocrlf', 'input')
+  assert.equal(must(t.repo, 'config', '--get', 'core.autocrlf'), 'input')
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  assertRemoved(r, w.path); assert.ok(!hasLine(r, /converted files/), r.out)
+})
+test('a symlink, a gitlink and a file deleted on disk are not candidates', () => {
+  const t = build(); must(t.repo, 'config', 'core.autocrlf', 'input')
+  symlinkSync('a.txt', join(t.repo, 'ln')); commitAll(t, 'link')
+  const w1 = t.doneWt('wf_a-1')
+  assert.match(must(w1.path, 'ls-files', '-s', 'ln'), /^120000 /)
+  must(t.repo, 'update-index', '--add', '--cacheinfo', `160000,${t.mainSha},sub`); must(t.repo, 'commit', '-qm', 'gitlink'); must(t.repo, 'push', '-q', 'origin', 'main')
+  const w2 = t.doneWt('wf_b-1')
+  assert.match(must(w2.path, 'ls-files', '-s', 'sub'), /^160000 /)
+  const w3 = t.doneWt('wf_c-1'); rmSync(join(w3.path, 'work')); ageAll(w3.path, 8 * DAY)
+  assert.ok(!existsSync(join(w3.path, 'work')))
+  const r = sweep(t, { args: ['--dry-run'] })
+  for (const w of [w1, w2, w3]) assertRemoved(r, w.path)
+  assert.ok(hasLine(r, /^ARCHIVED .* \(dry run: not written\)$/), r.out)
+  assert.ok(!hasLine(r, /^KEPT/) && !hasLine(r, /cannot/), r.out)
+})
+test('a candidate whose path holds a newline, ends in CR or starts with a double quote keeps the worktree', () => {
+  const names = [['a\nb.txt', null], ['cr.txt\r', 'cr.txt'], ['"q.txt', 'q.txt']]
+  for (const [name, twin] of names) {
+    const t = build()
+    writeFileSync(join(t.repo, name), 'same\n'); if (twin) writeFileSync(join(t.repo, twin), 'same\n')
+    textAuto(t)
+    const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+    assert.ok(must(w.path, 'ls-files', '-z').split('\0').includes(name))
+    const r = sweep(t)
+    keptAndThere(t, r, w, 'converted files')
+  }
+})
+test('a smudge-only filter keeps the worktree, also when both hash-object ids match', () => {
+  const t = build()
+  must(t.repo, 'config', 'filter.up.clean', 'cat'); must(t.repo, 'config', 'filter.up.smudge', 'tr a-z A-Z')
+  writeFileSync(join(t.repo, '.gitattributes'), '*.dat filter=up\n'); writeFileSync(join(t.repo, 'x.dat'), 'banana\n'); commitAll(t, 'up')
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  const f = join(w.path, 'x.dat')
+  assert.equal(readFileSync(f, 'utf8'), 'BANANA\n')
+  assert.equal(must(w.path, 'hash-object', f), must(w.path, 'hash-object', '--no-filters', f))
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files')
+})
+const iconvOk = spawnSync('iconv', ['-f', 'UTF-8', '-t', 'CP932'], { input: '¥' }).status === 0
+test('a file with working-tree-encoding=CP932 whose text holds a yen sign keeps the worktree', { skip: !iconvOk && 'iconv cannot encode to CP932' }, () => {
+  const t = build()
+  writeFileSync(join(t.repo, 'y.txt'), '¥\n'); commitAll(t, 'y')
+  writeFileSync(join(t.repo, '.gitattributes'), 'y.txt working-tree-encoding=CP932\n'); commitAll(t, 'attr')
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  const f = join(w.path, 'y.txt')
+  assert.equal(must(w.path, 'hash-object', f), must(w.path, 'hash-object', '--no-filters', f))
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files')
+})
+test('a stored CRLF file under text=auto that is LF on disk keeps the worktree', () => {
+  const t = build()
+  writeFileSync(join(t.repo, 'c.txt'), 'one\r\ntwo\r\n'); commitAll(t, 'crlf'); textAuto(t)
+  const w = t.doneWt('wf_x-1')
+  writeFileSync(join(w.path, 'c.txt'), 'one\ntwo\n'); ageAll(w.path, 8 * DAY)
+  const f = join(w.path, 'c.txt')
+  const id = must(w.path, 'hash-object', f)
+  assert.equal(id, must(w.path, 'hash-object', '--no-filters', f))
+  assert.notEqual(id, must(w.path, 'ls-files', '-s', 'c.txt').split(/\s+/)[1])
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files')
+})
+test('each failed or short read of the converted-files check keeps the worktree', () => {
+  for (const mode of ['hashfail', 'hashnffail', 'stagezfail', 'hashdrop', 'hashnfdrop']) {
+    const t = build(); textAuto(t)
+    const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+    const fake = fakeGit(t)
+    const r = sweep(t, { env: { ...fake, FAKE_GIT_MODE: mode } })
+    keptAndThere(t, r, w, 'converted files'); notRemoved(r, w)
+    assert.ok(existsSync(fake.FAKE_GIT_DONE), `${mode}: the fake did not answer its call`)
+    const r2 = sweep(t, { args: ['--dry-run'] })
+    assertRemoved(r2, w.path)
+  }
+})
+test('a file with a working-tree-encoding attribute counts as converted when all three ids match', () => {
+  const t = build()
+  writeFileSync(join(t.repo, 'asc.txt'), 'hello\n'); writeFileSync(join(t.repo, '.gitattributes'), 'asc.txt working-tree-encoding=CP932\n'); commitAll(t, 'asc')
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  const f = join(w.path, 'asc.txt')
+  const id = must(w.path, 'hash-object', f)
+  assert.equal(id, must(w.path, 'hash-object', '--no-filters', f))
+  assert.equal(id, must(w.path, 'ls-files', '-s', 'asc.txt').split(/\s+/)[1])
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files')
+})
+test('under text=auto an edited tracked LF file keeps the worktree and gets no patch', () => {
+  const t = build(); textAuto(t)
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'work'), 'other\n'); ageAll(w.path, 8 * DAY)
+  assert.equal(must(w.path, 'status', '--porcelain'), 'M work')
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files')
+  assert.ok(!hasLine(r, /^ARCHIVED/), r.out); assert.equal(archived(t).length, 0)
+})
+test('under text=auto an untracked LF file is not converted, so an old worktree is archived', () => {
+  const t = build(); textAuto(t)
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'new.txt'), 'new\n'); ageAll(w.path, 8 * DAY)
+  assert.equal(must(w.path, 'status', '--porcelain'), '?? new.txt')
+  assert.equal(must(w.path, 'check-attr', 'text', 'new.txt'), 'new.txt: text: auto')
+  const r = sweep(t, { args: ['--dry-run'] })
+  assert.ok(hasLine(r, /^ARCHIVED .* \(dry run: not written\)$/), r.out); assertRemoved(r, w.path)
+  assert.ok(!hasLine(r, /converted files/), r.out)
+})
+test('the sweep reads the ids of all candidates with two hash-object calls', () => {
+  const t = build(); textAuto(t)
+  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  const d = join(t.dir, 'logbin'); mkdirSync(d); const log = join(t.dir, 'git-calls')
+  writeFileSync(join(d, 'git'), `#!/bin/bash\necho "$*" >> "${log}"\nexec "$REAL_GIT" "$@"\n`); chmodSync(join(d, 'git'), 0o755)
+  const r = sweep(t, { env: { PATHPRE: d, REAL_GIT } })
+  assertRemoved(r, w.path)
+  const calls = readFileSync(log, 'utf8').split('\n').filter(l => / hash-object /.test(` ${l} `))
+  assert.equal(calls.length, 2, calls.join('\n'))
+  assert.ok(calls.every(l => l.includes('--stdin-paths')))
+  assert.equal(calls.filter(l => l.includes('--no-filters')).length, 1)
 })
 
 test('a refusal after the read-back names the kept patch, and the patch exists', () => {

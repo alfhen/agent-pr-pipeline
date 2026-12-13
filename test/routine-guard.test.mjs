@@ -7,6 +7,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, exist
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+// A global or system git config can sign each commit with a command that fails. Every git call of this file, and of the scripts it runs, ignores both.
+process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+process.env.GIT_CONFIG_NOSYSTEM = '1'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const fname = path => path.replaceAll('/', '__')
@@ -708,7 +711,7 @@ test('install.sh refuses when claude is not on PATH', () => {
     const w = spawnSync('sh', ['-c', `command -v ${t}`], { encoding: 'utf8' }).stdout.trim()
     if (w) symlinkSync(w, join(tools, t))
   }
-  const r = spawnSync('/bin/bash', [join(root, 'routine/install.sh'), 'o/r'], { env: { PATH: tools, AGENT_PR_PIPELINE_HOME: join(dir, 'home'), HOME: dir }, encoding: 'utf8' })
+  const r = spawnSync('/bin/bash', [join(root, 'routine/install.sh'), 'o/r'], { env: { PATH: tools, AGENT_PR_PIPELINE_HOME: join(dir, 'home'), HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' })
   assert.equal(r.status, 1)
   assert.match(r.stderr, /claude is not on PATH/)
   assert.ok(!existsSync(join(dir, 'home/routine/o-r/plugin')))
