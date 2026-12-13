@@ -436,7 +436,7 @@ QA: read-only. Run `bash scripts/io.sh --batch bot-status.sh alfhen/agent-pr-pip
 
 ## How we know it worked
 
-After five merged PRs on 0.12.0, compare the ledger with the baseline: the median of weighted tokens for each merged PR (2.64M), the share of `pipeline-io` agents, and the number of stops `land-fix check failed` and `PR body not updated with the untested items`. The baseline has every cache write at 1.25, so the report also gives the new runs at that price. This is a report of the main session, not a PR.
+After five merged PRs on 0.12.0, compare the ledger with the baseline: the median of weighted tokens for each merged PR (2.64M) and the number of stops `land-fix check failed` and `PR body not updated with the untested items`. The baseline has every cache write at 1.25, so the report also gives the new runs at that price. The ledger keeps token sums by role, not agent counts, so the share of `pipeline-io` agents comes from the agent count by role that `token-report.sh` prints for the transcripts of each wave. Its baseline is the same report on the transcripts of a 0.11.x wave that are still on disk. When none are, the report gives the share of the 0.12.0 waves only and says so. This is a report of the main session, not a PR.
 
 ## After the waves
 
