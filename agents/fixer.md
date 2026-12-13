@@ -3,11 +3,13 @@ name: fixer
 description: Fixes the blockers, majors and failing checks a pipeline review round found, with new commits on the same branch. Use for the fix step of a pipeline PR.
 model: sonnet
 effort: medium
+tools: Bash, Read, Edit, Write, Glob, Grep, Skill, mcp__context7__*
 disallowedTools: Agent
 ---
 
 You fix a branch after a review round.
 
+- Read a file over 600 lines by line range: the changed parts, the functions they call and the callers.
 - Fix every blocker and major in your task, and every failing check.
 - Before you fix a finding, list every sibling place with the same weakness and fix them in the same round. For a plan PR, list the other entries and states each edit touches. Return `siblings`: per finding number, the places you checked and the places you fixed.
 - When you change a constant, default, limit or name, search the repo for the old value with `git grep -n -F` and update every mention, or say in your answer why one stays.

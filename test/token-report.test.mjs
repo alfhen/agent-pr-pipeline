@@ -198,3 +198,41 @@ test('--json writes comparable false when one agent transcript is empty', () => 
   assert.equal(run(outFile, folder, '--json', json).status, 0)
   assert.equal(JSON.parse(readFileSync(json, 'utf8')).comparable, false)
 })
+
+const msgW = (id, input, write, read, output, cc) => ({ type: 'assistant', message: { id, usage: { input_tokens: input, cache_creation_input_tokens: write, cache_read_input_tokens: read, output_tokens: output, ...(cc ? { cache_creation: cc } : {}) } } })
+const weigh = (...lines) => {
+  const { dir, outFile, folder } = setup([{ role: 'verifier', desc: 'verify:P1#1', lines }])
+  const json = join(dir, 't.json')
+  const r = run(outFile, folder, '--json', json)
+  assert.equal(r.status, 0, r.stderr)
+  return { out: r.stdout, pr: JSON.parse(readFileSync(json, 'utf8')).prs[0] }
+}
+
+test('AC-3 a 1-hour cache write weighs 2 in the role, PR and json figures', () => {
+  const { out, pr } = weigh(msgW('a', 0, 1000, 0, 0, { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 0 }))
+  assert.match(out, /^weighted per role .*: verifier 2000$/m)
+  assert.match(out, /^weighted per PR: P1 2000$/m)
+  assert.equal(pr.weighted, 2000)
+})
+
+test('AC-4 a usage record with no cache_creation object weighs 1,000 writes at 1,250', () => {
+  const { out, pr } = weigh(msgW('a', 0, 1000, 0, 0))
+  assert.match(out, /^weighted per role .*: verifier 1250$/m)
+  assert.match(out, /^weighted per PR: P1 1250$/m)
+  assert.equal(pr.weighted, 1250)
+})
+
+test('AC-5 a 1-hour count above the write total never gives a negative 5-minute part', () => {
+  const { out, pr } = weigh(msgW('a', 0, 100, 0, 0, { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 0 }))
+  assert.match(out, /^weighted per role .*: verifier 2000$/m)
+  assert.equal(pr.weighted, 2000)
+})
+
+test('AC-6 the 1-hour count adds up per role, and the rest of the writes weigh 1.25', () => {
+  const { out, pr } = weigh(
+    msgW('a', 10, 3000, 500, 2, { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 2000 }),
+    msgW('b', 0, 400, 0, 0, { ephemeral_1h_input_tokens: 400, ephemeral_5m_input_tokens: 0 }))
+  assert.match(out, /^weighted per role .*: verifier 5370$/m)
+  assert.match(out, /^weighted per PR: P1 5370$/m)
+  assert.equal(pr.weighted, 5370)
+})

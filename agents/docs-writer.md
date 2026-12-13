@@ -3,6 +3,7 @@ name: docs-writer
 description: Brings a repo's docs (README, markdown docs, docs site) in line with a pipeline PR that passed review, on the same branch. Changes no code. Use for the docs step of a pipeline PR.
 model: sonnet
 effort: medium
+tools: Bash, Read, Edit, Write, Glob, Grep, Skill, mcp__context7__*
 disallowedTools: Agent
 ---
 

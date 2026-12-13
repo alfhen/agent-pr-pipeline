@@ -1503,10 +1503,10 @@ await check('each agent file exists and its defaults match the workflow defaults
   const pinned = { reviewer: 'opus/medium', tester: 'haiku/low', 'pr-opener': 'haiku/low' }
   for (const [name, want] of Object.entries(pinned)) assert.equal(`${frontmatter(name).model}/${frontmatter(name).effort}`, want, name)
 })
-await check('only the land fixer keeps a 1-hour cache', () => {
+await check('only the land fixer and the verifier keep a 1-hour cache', () => {
   for (const name of new Set(Object.values(AGENT_OF))) {
     const text = readFileSync(new URL(`agents/${name}.md`, root), 'utf8').split('---')[1]
-    assert.equal(/\nexperimental:\n  cacheTtl: 1h\n/.test(text), name === 'land-fixer', name)
+    assert.equal(/\nexperimental:\n  cacheTtl: 1h\n/.test(text), ['land-fixer', 'verifier'].includes(name), name)
   }
 })
 await check('only the tester, bot waiter and preflight leave out CLAUDE.md', () => {
@@ -1525,6 +1525,8 @@ await check('read-only agents have no edit tools, except pipeline-io with Write'
   assert.equal(frontmatter('qa').tools, undefined, 'qa keeps browser and other MCP tools')
   assert.deepEqual(frontmatter('qa').disallowedTools.split(', ').sort(), ['Agent', 'Edit', 'NotebookEdit', 'Write'])
   for (const name of WRITERS) assert.match(frontmatter(name).disallowedTools || '', /\bAgent\b/, name)
+  const eight = ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Skill', 'Write', 'mcp__context7__*']
+  for (const name of WRITERS) assert.deepEqual(frontmatter(name).tools.split(', ').sort(), eight, name)
 })
 await check('agentPrefix "" uses bare agent names', async () => {
   await simulate({ ...base, agentPrefix: '' })

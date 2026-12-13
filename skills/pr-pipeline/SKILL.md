@@ -194,21 +194,21 @@ Each step runs as one agent definition from the plugin. Its body holds the role'
 | Step | Agent | Model | Effort | Tools |
 | --- | --- | --- | --- | --- |
 | `evals` | `evals-writer` | opus | high | Bash, Read, Glob, Grep |
-| `impl` | `implementer` | sonnet | medium | all but Agent; own worktree |
+| `impl` | `implementer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
 | `test` | `tester` | haiku | low | Bash, Read, Glob, Grep, Skill |
 | `verify` | `verifier` | sonnet | medium | Bash, Read, Glob, Grep, Skill |
 | `review` | `reviewer` | opus (sonnet for docs and plan PRs) | medium (high for docs and plan PRs) | Bash, Read, Glob, Grep, Skill |
 | `minorReview` | `reviewer` | sonnet | high | Bash, Read, Glob, Grep, Skill |
 | `arch` | `arch-reviewer` | opus | high | Bash, Read, Glob, Grep, Skill |
 | `product` | `product-reviewer` | opus | high | Bash, Read, Glob, Grep, Skill |
-| `fix` | `fixer` | sonnet | medium | all but Agent; own worktree |
+| `fix` | `fixer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
 | `qa` | `qa` | sonnet | medium | all but Edit, Write, NotebookEdit and Agent, so it keeps a browser tool if one is connected |
-| `docs` | `docs-writer` | sonnet | medium | all but Agent; own worktree |
+| `docs` | `docs-writer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
 | docs check | `docs-reviewer` | sonnet | high | Bash, Read, Glob, Grep, Skill |
 | `open` | `pr-opener` | haiku | low | Bash, Read, Write, Skill |
 | `botWait` | `bot-waiter` | haiku | low | Bash |
-| `botAnswer` | `bot-answerer` | sonnet | medium | all but Agent; own worktree |
-| `landFix` | `land-fixer` | sonnet | medium | all but Agent; own worktree. Never replies on review threads; its code is checked by the land-fix check |
+| `botAnswer` | `bot-answerer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
+| `landFix` | `land-fixer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree. Never replies on review threads; its code is checked by the land-fix check |
 | `preflight` | `goals-preflight` | haiku | low | Bash, Skill |
 | `triage` | `triager` | opus | high | Bash, Read, Glob, Grep |
 | `io` | `pipeline-io` | haiku | low | Bash, Write |
@@ -245,10 +245,11 @@ Every agent request is billed by its prompt. A cached prompt prefix costs a tent
 - **Role text is in the agent definition.** Agents of one role send the same tools and system prompt, and that part (about 4k tokens) is read from the cache by every agent after the first. The rest of the first request (about 15k tokens: the user's and repo's CLAUDE.md, the environment, the skills list and MCP instructions, then the task) is written fresh by every agent. Claude Code places the cache breakpoints, and it puts none between that shared context and the task, so a plugin cannot share it.
 - **Each prompt starts with the wave-wide context** (repo, plan, rules), then the step's commands, then the PR block, then the round data (findings, history). This keeps prompts stable for `resumeFromRunId`; it does not add cache sharing between agents.
 - **Model and effort are fixed per role.** A cache entry belongs to one model. Override a role in `steps` for the whole wave, not per PR.
+- **A writer keeps only the Context7 server.** The five writers list `mcp__context7__*` in their `tools` line, so they get no tool of any other MCP server. This needs a server named `context7`. A server with another name needs its own name in the `tools` line of each writer. A writer works without the server: with no `context7` server it starts and runs as before. QA keeps all its tools.
 - **Tool sets are fixed per role.** A change in tools invalidates the whole prefix. Do not connect or remove MCP servers during a run.
 - **Skills cost the most.** A skill loaded with the Skill tool is new text in each agent's messages, thousands of tokens per agent and per round. Pair a skill only where it changes the result (see below).
 - **Worktree agents miss even the shared 4k.** Their working folder differs, so writers read nothing from the cache on their first request. At about 20k tokens, that costs a few cents per writer: not worth giving up the worktree.
-- **Only the land fixer keeps its cache for an hour.** It waits on CI for longer than 5 minutes, and after such a wait its next request would write its whole history again. Its definition sets `experimental.cacheTtl: 1h` (Claude Code 2.1.248 or later). A 1-hour write costs 2 times the input price instead of 1.25, so the other roles, which take turns well inside 5 minutes, keep the default. If a repo's checks run longer than 5 minutes, give the tester and implementer the same setting. The `subagentPromptCacheTtl` setting overrides it, and Claude Code ignores it while a subscription draws on usage credits.
+- **The land fixer and the verifier keep their cache for an hour.** The land fixer waits on CI for longer than 5 minutes, and after such a wait its next request would write its whole history again. The verifier runs long checks between requests, so its 5-minute cache runs out. Each definition sets `experimental.cacheTtl: 1h` (Claude Code 2.1.248 or later). A 1-hour write costs 2 times the input price instead of 1.25, and `token-report.sh` weighs it that way. The other roles keep the default, because the measurement shows no gain for the reviewer, the tester and the fixer. If a repo's checks run longer than 5 minutes, give the tester and implementer the same setting. The `subagentPromptCacheTtl` setting overrides it, and Claude Code ignores it while a subscription draws on usage credits.
 - **A dead agent is retried once.** When an agent returns no result or throws (a network or API error), the workflow logs `<label>: agent died (...), retrying once` and runs the same call again. A writer's retry prompt tells it to read the branch and the existing comments first, to repeat no reply, and to report the commits of the dead attempt. If the retry also dies, the step fails as before. An agent that returns a normal failure is not retried.
 - **Resume, do not restart.** After a failure, resume the run with `resumeFromRunId`: finished agents return their saved results without a new request. A role refusal (`role files differ:`) needs `/reload-plugins` and a new run, not a resume: a resume runs the same loaded role files, so it does not cure it.
 
