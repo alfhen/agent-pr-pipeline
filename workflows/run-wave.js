@@ -1062,6 +1062,7 @@ Task: update the body of pull request #${n} in ${REPO}. ${exact
 Read the body with \`gh api repos/${REPO}/pulls/${n} --jq .body\`. Write the new body to a file under \`${TMP}/open-${pr.id}/\` with the Write tool, and pass it with \`gh api -X PATCH repos/${REPO}/pulls/${n} -F body=@<file>\`. Never pass a body inline, and write no other file.
 Return updated true when the body is saved. In every answer, also return unchanged (true when you saved nothing because the body already holds what this task asks, else false) and holds: the items of the "Untested" section of the body after this step, an empty list when the body has no such section.
 
+Eval ids of this PR: ${JSON.stringify((pr.evals || []).map(e => e.id))}
 Untested items: ${JSON.stringify(untested)}`
 
 // Test rounds after the PR opens (bot fixes, land fixes) can add or clear untested items; the maintainer merges from the body.

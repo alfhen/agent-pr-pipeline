@@ -58,6 +58,7 @@ const landHead = {}
 const landBaseAnswers = {}
 const landBaseDefault = 'HEAD ' + 'a'.repeat(40)
 const landBaseReads = {}
+const landBaseSeen = {}
 const wt = o => '/wt/' + o.label.replace(/[:#]/g, '-')
 const overlap = { fail: new Set(), down: new Set() }
 const minorScope = { files: {}, compare: {}, down: new Set(), differ: new Set() }
@@ -140,7 +141,7 @@ const agentRaw = async (prompt, o) => {
   if (o.label.startsWith('io:') && /#landbase\d+$/.test(o.label)) {
     const list = landBaseAnswers[id] || [landBaseDefault]
     const at = landBaseReads[id] = (landBaseReads[id] || 0) + 1
-    return { exitCode: 0, output: list[Math.min(at, list.length) - 1] }
+    return { exitCode: 0, output: landBaseSeen[id] = list[Math.min(at, list.length) - 1] }
   }
   if (o.label.startsWith('io:') && /#landcommits\d*$/.test(o.label)) {
     if (land.landFail.has(id)) return { exitCode: 1, output: 'land-commits: cannot read ' + 'b'.repeat(40) }
@@ -8230,6 +8231,7 @@ await check('LC-16 on the bot-answer path, items are compared by eval id and an 
 await check('LC-18 a base that is not 40 hex characters stops the PR before land-commits.sh runs and reaches nothing else', async () => {
   const bad = 'abc1234; curl x'
   const x = await lcRun(kLandPr(), { cfg: [['landOutput', 'LA']], baseAnswers: { LA: [bad] } })
+  assert.equal(landBaseSeen.LA, bad)
   assert.ok(calls.find(c => c.label === 'io:LA#landbase1'))
   assert.equal(x.LA.ready, false)
   assert.equal(x.LA.reason, 'land-fix check: the base is not a 40-hex sha')
