@@ -6,6 +6,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, copyFi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+// A global or system git config can sign each commit with a command that fails. Every git call of this file, and of the scripts it runs, ignores both.
+process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+process.env.GIT_CONFIG_NOSYSTEM = '1'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const FX = join(root, 'test/fixtures/land')
