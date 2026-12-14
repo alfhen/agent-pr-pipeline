@@ -1456,10 +1456,10 @@ await check('sensitive adds the security skill to the reviewer only', () => {
   assert.deepEqual(c1.filter(c => loaded(c).includes('security-review')).map(c => c.label), ['review:C1#1'])
   assert.ok(calls.filter(c => !c.label.includes(':C1')).every(c => !loaded(c).includes('security-review')))
 })
-await check('agents that work in a clone are told to ignore git context a skill collects from their starting folder', () => {
-  assert.match(calls.find(c => c.label === 'review:C1#1').prompt, /that context is from the wrong branch/)
-  assert.doesNotMatch(calls.find(c => c.label === 'implement:C1').prompt, /wrong branch/)
-  assert.doesNotMatch(calls.find(c => c.label === 'open:C1').prompt, /wrong branch/)
+await check('the reviewer, which checks out the head after its skills load, is told to ignore git context a skill collects before', () => {
+  assert.match(calls.find(c => c.label === 'review:C1#1').prompt, /that context is from the wrong commit/)
+  assert.doesNotMatch(calls.find(c => c.label === 'implement:C1').prompt, /wrong (branch|commit)/)
+  assert.doesNotMatch(calls.find(c => c.label === 'open:C1').prompt, /wrong (branch|commit)/)
 })
 await check('a PR skill listed globally too is loaded once', async () => {
   await simulate({ ...base, skills: { review: ['security-review'] }, prs: [{ ...PRS[3], sensitive: true }] })
@@ -1486,8 +1486,19 @@ await simulate(base)
 await check('every call names its role agent from the plugin', () => {
   for (const c of calls) assert.equal(c.agentType, 'agent-pr-pipeline:' + AGENT_OF[c.label.split(':')[0]], c.label)
 })
-await check('only writing agents run in a worktree', () => {
-  for (const c of calls) assert.equal(c.isolation === 'worktree', WRITERS.includes(c.agentType.split(':')[1]), c.label)
+// The reviewer's own calls read the head in a worktree; its land-fix check reads a file and needs none.
+const HEAD_READERS = ['review', 'botreview', 'minorreview']
+await check('only writing agents and the reviewer reading a head run in a worktree', () => {
+  for (const c of calls) assert.equal(c.isolation === 'worktree', WRITERS.includes(c.agentType.split(':')[1]) || HEAD_READERS.includes(c.label.split(':')[0]), c.label)
+})
+await check('the reviewer checks out the head in its worktree with no clone and no fetch', () => {
+  const reads = calls.filter(c => HEAD_READERS.includes(c.label.split(':')[0]))
+  assert.ok(reads.some(c => c.label.startsWith('review:')) && reads.some(c => c.label.startsWith('botreview:')), 'the review and the bot answer check ran')
+  for (const c of reads) {
+    assert.match(c.prompt, /git checkout --detach origin\/\S+`/, c.label)
+    assert.doesNotMatch(c.prompt, /git clone|git fetch origin(?! \S+` once)/, c.label)
+    assert.ok(!c.prompt.includes('git fetch origin &&'), c.label)
+  }
 })
 await check('each agent file exists and its defaults match the workflow defaults', () => {
   const files = readdirSync(new URL('agents/', root)).map(f => f.replace(/\.md$/, '')).sort()
@@ -2786,7 +2797,7 @@ await check('cleanup: a path with a quote is passed as one shell word', async ()
 const hookedOut = async (prs, hook, extra = {}) => {
   calls = []; cleanupCalls = []; timeline = []; logs = []
   preflight = GOOD
-  return run({ ...base, ...extra, prs }, async (p, o) => { const h = hook(p, o); if (h === undefined) return agent(p, o); if (h && h.headSha && !o.label.startsWith('botanswer')) checkedHead[o.label.split(':')[1].split('#')[0]] = h.headSha; calls.push({ label: o.label, model: o.model, prompt: p }); return h }, parallel, log)
+  return run({ ...base, ...extra, prs }, async (p, o) => { const h = hook(p, o); if (h === undefined) return agent(p, o); if (h && h.headSha && !o.label.startsWith('botanswer')) checkedHead[o.label.split(':')[1].split('#')[0]] = h.headSha; calls.push({ label: o.label, model: o.model, isolation: o.isolation, prompt: p }); return h }, parallel, log)
 }
 const hooked = async (prs, hook, extra = {}) => Object.fromEntries((await hookedOut(prs, hook, extra)).prs.map(x => [x.id, x]))
 const only1 = id => PRS.filter(p => p.id === id)
@@ -4902,6 +4913,10 @@ await check('minor pass: a minor in a PR file runs one fixer, a check of its dif
   assert.ok(calls.some(c => c.label === 'minorfix:C1') && calls.some(c => c.label === 'minorreview:C1') && calls.some(c => c.label === 'test:C1#minor1'))
   assert.match(calls.find(c => c.label === 'minorreview:C1').prompt, /git diff sha-C1\.\.HEAD/)
   assert.match(calls.find(c => c.label === 'minorreview:C1').prompt, /Findings the fixer says it fixed, numbered:[\s\S]*rename helper/)
+  const minorReview = calls.find(c => c.label === 'minorreview:C1')
+  assert.equal(minorReview.isolation, 'worktree')
+  assert.match(minorReview.prompt, /git checkout --detach origin\/b1`/)
+  assert.doesNotMatch(minorReview.prompt, /git clone/)
   assert.match(calls.find(c => c.label === 'io:C1#minorscope').prompt, /gate-files\.sh o\/r --scope b1/)
   assert.match(calls.find(c => c.label === 'minorfix:C1').prompt, /only these files[^\n]*\["src\/a\.js","src\/b\.js","src\/c\.js"\]/)
   assert.equal(x.C1.ready, true)

@@ -197,8 +197,8 @@ Each step runs as one agent definition from the plugin. Its body holds the role'
 | `impl` | `implementer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
 | `test` | `tester` | haiku | low | Bash, Read, Glob, Grep, Skill |
 | `verify` | `verifier` | sonnet | medium | Bash, Read, Glob, Grep, Skill |
-| `review` | `reviewer` | opus (sonnet for docs and plan PRs) | medium (high for docs and plan PRs) | Bash, Read, Glob, Grep, Skill |
-| `minorReview` | `reviewer` | sonnet | high | Bash, Read, Glob, Grep, Skill |
+| `review` | `reviewer` | opus (sonnet for docs and plan PRs) | medium (high for docs and plan PRs) | Bash, Read, Glob, Grep, Skill; own worktree, where it checks out the head with no clone, and fetches only a branch the repo lacks |
+| `minorReview` | `reviewer` | sonnet | high | Bash, Read, Glob, Grep, Skill; own worktree, where it checks out the head with no clone, and fetches only a branch the repo lacks |
 | `arch` | `arch-reviewer` | opus | high | Bash, Read, Glob, Grep, Skill |
 | `product` | `product-reviewer` | opus | high | Bash, Read, Glob, Grep, Skill |
 | `fix` | `fixer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
@@ -219,7 +219,7 @@ Each step runs as one agent definition from the plugin. Its body holds the role'
 
 The quick-brief `put` runs under the `brief` step, not `io`; override `brief` to change it.
 
-Summary: writers get their own worktree, the file and shell tools, Skill and Context7, and no other MCP tool; checkers get read and shell tools only.
+Summary: writers get their own worktree, the file and shell tools, Skill and Context7, and no other MCP tool; checkers get read and shell tools only, and the reviewer also gets its own worktree, where it checks out the head with no clone, and fetches only a branch the repo lacks.
 
 Every `pipeline-io` command runs through `scripts/io.sh`, which prints `pipeline-io: begin` and `pipeline-io: exit <n>` around the script's output. The workflow reads the exit code from that last line and never from the agent's words; a missing line counts as a failed call. Output over 25000 bytes goes to a new file in the wave's temp folder (the `PIPELINE_IO_TMP` value that the workflow sets), and the answer names the file instead of holding the text, because the Bash tool does not return more than 30000 characters inline. Only the land-fix check reads such a file; a step that needs the output inline stops when it is too large.
 

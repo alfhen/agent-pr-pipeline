@@ -122,10 +122,11 @@ const skillsFor = (step, pr) => {
   if (step === 'review' && pr && pr.sensitive) names.push(SECURITY_SKILL)
   return [...new Set(names)]
 }
-const withSkills = (step, pr, prompt, inClone) => {
+const withSkills = (step, pr, prompt, where) => {
   const names = skillsFor(step, pr)
   if (!names.length) return prompt
-  const cloneNote = inClone ? ' You work in a clone under the temp folder, not in your starting folder: if a skill collects git context (a diff, a log, a status) when it loads, that context is from the wrong branch. Ignore it, and apply the skill to the diff in your clone.' : ''
+  const cloneNote = where === 'clone' ? ' You work in a clone under the temp folder, not in your starting folder: if a skill collects git context (a diff, a log, a status) when it loads, that context is from the wrong branch. Ignore it, and apply the skill to the diff in your clone.'
+    : where === 'head' ? ' You check out the branch\'s head after the skills load: if a skill collects git context (a diff, a log, a status) when it loads, that context is from the wrong commit. Ignore it, and apply the skill to the diff of the head you checked out.' : ''
   return `Before you do anything else, load these skills with the Skill tool: ${names.map(n => `\`${n}\``).join(', ')}. Follow them where they apply to your job below. If a skill cannot be loaded, go on without it and say so in your answer.${cloneNote}
 
 ${prompt}`
@@ -387,15 +388,15 @@ const ROLES = {
   impl: { agent: 'implementer', phase: 'Implement', isolation: 'worktree' },
   test: { agent: 'tester', phase: 'Test', clone: true },
   verify: { agent: 'verifier', phase: 'Test', clone: true, skills: 'test' },
-  review: { agent: 'reviewer', phase: 'Review', clone: true, reviewModel: true },
-  botReview: { agent: 'reviewer', phase: 'Bots', clone: true, reviewModel: true, skills: 'review' },
+  review: { agent: 'reviewer', phase: 'Review', isolation: 'worktree', head: true, reviewModel: true },
+  botReview: { agent: 'reviewer', phase: 'Bots', isolation: 'worktree', head: true, reviewModel: true, skills: 'review' },
   qa: { agent: 'qa', phase: 'QA', clone: true },
   arch: { agent: 'arch-reviewer', phase: 'Architecture', clone: true },
   product: { agent: 'product-reviewer', phase: 'Product fit', clone: true },
   fix: { agent: 'fixer', phase: 'Fix', isolation: 'worktree' },
   minorFix: { agent: 'fixer', phase: 'Fix', isolation: 'worktree', model: 'fix', skills: 'fix' },
   minorRevert: { agent: 'fixer', phase: 'Fix', isolation: 'worktree', model: 'fix', skills: null },
-  minorReview: { agent: 'reviewer', phase: 'Review', clone: true, skills: 'review' },
+  minorReview: { agent: 'reviewer', phase: 'Review', isolation: 'worktree', head: true, skills: 'review' },
   docs: { agent: 'docs-writer', phase: 'Docs', isolation: 'worktree' },
   docsReview: { agent: 'docs-reviewer', phase: 'Docs', skills: 'docs', model: 'reviewDocs', clone: true },
   open: { agent: 'pr-opener', phase: 'Open PR' },
@@ -428,7 +429,7 @@ const call = async (role, pr, prompt, label, extra, retryNull = true) => {
   agentCounts[r.agent] = (agentCounts[r.agent] || 0) + 1
   const skillStep = r.skills === undefined ? role : r.skills
   const step = r.reviewModel ? reviewStep(pr) : STEPS[r.model || role]
-  const text = skillStep ? withSkills(skillStep, pr, prompt, !!r.clone) : prompt
+  const text = skillStep ? withSkills(skillStep, pr, prompt, r.clone ? 'clone' : r.head ? 'head' : null) : prompt
   const opts = Object.assign(
     { agentType: AGENT_PREFIX + r.agent, model: step.model, effort: step.effort, label, phase: r.phase },
     r.isolation ? { isolation: r.isolation } : {},
@@ -757,6 +758,10 @@ const ownE2e = `the e2e test files this branch adds or changes (\`git diff --nam
 const evalsText = pr => pr.evals ? `\nEvals (what must be true when this PR is done; the list is settled, no agent edits it):\n${JSON.stringify(pr.evals.map(e => ({ id: e.id, kind: e.kind, statement: e.statement, check: e.check })), null, 1)}` : ''
 const prBlock = (pr, withEvals = true) => `PR: ${pr.id} - ${pr.title}\nBranch: ${pr.branch}\nKind: ${pr.kind || 'code'}${pr.quickState ? `\nQuick-fix entry (the brief for this PR, from issue #${pr.quick.issue}):\n${pr.quickState.brief}` : ''}\nNotes for this PR:\n${pr.notes || '(none)'}${decided(pr)}${withEvals ? evalsText(pr) : ''}`
 const cloneTo = (dir, pr) => `\`rm -rf ${TMP}/${dir} && git clone https://github.com/${REPO}.git ${TMP}/${dir} && cd ${TMP}/${dir} && git checkout ${pr.branch}\``
+// The reviewer reads the head in a worktree of its own from what the repo already holds, so a provider whose sandbox
+// keeps an agent in its folder and off the network runs it without asking. The writers push from worktrees of the same
+// repo, which moves origin/<branch>; only a repo that never saw those pushes needs the one-branch fetch.
+const headIn = pr => `You are in a fresh git worktree of ${REPO}. Check out the branch's head there: \`git checkout --detach origin/${pr.branch}\`. Do not clone the repo. The repo already holds what was pushed to ${pr.branch}, so do not fetch, unless git says origin/${pr.branch} is not there: then run \`git fetch origin ${pr.branch}\` once and check it out again.`
 const freshBranch = (prefix, pr, n) => `\`git fetch origin && git checkout -B ${prefix}-${pr.id}-r${n} origin/${pr.branch}\` (a new local name, because another worktree may hold ${pr.branch}). Push with \`git push origin HEAD:${pr.branch}\`.`
 
 const designRulesText = pr => {
@@ -876,7 +881,7 @@ const reviewEvalRule = `Every blocker and major of yours needs an \`eval\`: { ki
 const reviewPrompt = (pr, round, history, siblings, stopOnConflict = false, withEvals = false) => `${ctx(pr)}
 
 Task: review the branch against ${SPEC ? `${SPEC} and ` : ''}${ref(pr)}.
-Clone it: ${cloneTo(`review-${pr.id}-r${round}`, pr)}. The diff is \`git diff origin/HEAD...HEAD\`.
+${headIn(pr)} The diff is \`git diff origin/HEAD...HEAD\`.
 ${pr.kind === 'plan' ? `Check each entry's Acceptance line against the plan's decisions: a line that says a test or file "passes unchanged" while a decision changes a limit, name or default that it hard-codes cannot be met. Report it as a blocker; the fix is to edit the plan. Check that each issue an entry closes is fully settled by that entry alone, and report an entry that closes an issue it fixes only in part as a blocker or major. A list in a plan entry names the likely members and the rule: do not rank the completeness of that list as blocker or major. A statement of the entry that a member breaks keeps the rank of the rank list. For a plan PR the plan entry holds the list, not a commit message. Report an entry that adds or changes a script, a workflow step or a role agent and has no QA line that runs it read-only on real input as a major.\n` : stopOnConflict ? `If a blocker or major cannot be fixed without breaking the Touches line or an Acceptance line of the entry, start its title with \`plan conflict:\`. The loop then stops for a person.` : ''}
 Return headSha, a summary, the findings (give each blocker and major a \`theme\`: reuse the name from an earlier round when it is the same weakness), the sweep (for each blocker and major: the sibling places you checked and those with the same weakness) and, when the plan entry or brief has an Invariants line, \`invariants\`: one row per invariant, with holds and evidence.
 
@@ -954,7 +959,7 @@ ${numbered(findings)}`
 const minorReviewPrompt = (pr, fromSha, fix, fixed, files) => `${ctx(pr)}
 
 Task: review only the commits of the minor pass, which fixed minor findings after the rest of the PR passed review.
-Clone it: ${cloneTo(`minorreview-${pr.id}`, pr)}. Those commits are \`git diff ${fromSha || 'origin/HEAD'}..HEAD\`; the whole PR is \`git diff origin/HEAD...HEAD\` for context.
+${headIn(pr)} Those commits are \`git diff ${fromSha || 'origin/HEAD'}..HEAD\`; the whole PR is \`git diff origin/HEAD...HEAD\` for context.
 Check that each change fixes its finding, that it breaks nothing, and that it stays inside these files: ${JSON.stringify(files)}. Report a finding only about this diff. Do not review the rest of the PR again.
 One exception is that if untrusted text (an agent answer, script output, a PR comment or a bot thread) chooses a path, command or URL that reaches a file read, a command or a reviewer prompt anywhere in the PR, report it as at least major even when it is outside this diff. Set \`outsidePass: true\` on such a finding only when it is about code outside the commits of the pass.
 A second exception: if a finding shows that the change of the PR does not do what its entry asks, report it as at least major also when it is about code outside the commits of the pass, and set \`outsidePass: true\` only when it is about code outside the commits of the pass.
@@ -1413,7 +1418,7 @@ const evalRequestPrompt = (pr, round, open) => `${ctx(pr)}
 
 Task: write the missing evals. You reported these blockers and majors without a usable eval. Return each one again with the same title and severity, and an \`eval\`.
 ${reviewEvalRule}
-Do not drop a finding or lower its severity. Check each against the code in a clone if you need to: ${cloneTo(`review-${pr.id}-r${round}e`, pr)}.
+Do not drop a finding or lower its severity. Check each against the code if you need to. ${headIn(pr)}
 ${designRulesText(pr)}
 ${prBlock(pr)}
 
