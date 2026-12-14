@@ -15,10 +15,30 @@ Math.random = () => { throw new Error('Math.random is forbidden in a workflow') 
 globalThis.Date = class extends RealDate { constructor(...a) { if (!a.length) throw new Error('argless new Date is forbidden in a workflow'); super(...a) } }
 globalThis.Date.now = Date.now
 assert.doesNotMatch(src, /Date\.now\(|Math\.random\(|new Date\(\)/, 'run-wave.js uses a call the runtime forbids')
-const run = new Function('args', 'agent', 'parallel', 'log', `return (async () => { ${src} })()`)
+const runRaw = new Function('args', 'agent', 'parallel', 'log', `return (async () => { ${src} })()`)
 // The same script under a host that offers agentPrPipelineScript(), and under one whose own script() is for something else.
-const runHosted = new Function('args', 'agent', 'parallel', 'log', 'agentPrPipelineScript', `return (async () => { ${src} })()`)
-const runOtherScript = new Function('args', 'agent', 'parallel', 'log', 'script', `return (async () => { ${src} })()`)
+const runHostedRaw = new Function('args', 'agent', 'parallel', 'log', 'agentPrPipelineScript', `return (async () => { ${src} })()`)
+const runOtherScriptRaw = new Function('args', 'agent', 'parallel', 'log', 'script', `return (async () => { ${src} })()`)
+// A reviewer that checks out the head reports it, as the tester does. A fake review that names none reads the head of its
+// PR's last check call; one that sets headSha to undefined keeps it missing, for the cases about a review with no head.
+const HEAD_READING = /^(review|botreview|minorreview):/
+const withReviewHeads = agent => {
+  const testHeads = {}
+  return async (p, o) => {
+    const out = await agent(p, o)
+    const id = o.label.split(':')[1].split('#')[0]
+    if (/^(test|verify):/.test(o.label) && out && out.headSha) testHeads[id] = out.headSha
+    if (HEAD_READING.test(o.label) && out && typeof out === 'object' && !('headSha' in out)) {
+      // The check call of the same round runs beside it: its answer is in once the fake agents have all answered.
+      await new Promise(resolve => setImmediate(resolve))
+      return { ...out, headSha: testHeads[id] || `sha-${id}` }
+    }
+    return out
+  }
+}
+const run = (args, agent, ...rest) => runRaw(args, withReviewHeads(agent), ...rest)
+const runHosted = (args, agent, ...rest) => runHostedRaw(args, withReviewHeads(agent), ...rest)
+const runOtherScript = (args, agent, ...rest) => runOtherScriptRaw(args, withReviewHeads(agent), ...rest)
 
 let calls = []
 let preflight
@@ -2816,6 +2836,20 @@ await check('a round whose review read another head than its test stops with hea
   assert.deepEqual(fixCalls('C1').map(c => c.label), [])
   assert.deepEqual(calls.filter(c => /^(docs|open):/.test(c.label)).map(c => c.label), [])
 })
+await check('a round whose review names no head stops with head unknown and signs nothing off', async () => {
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'review:C1#1' ? reviewOf([], { headSha: undefined }) : undefined)
+  assert.equal(x.C1.ready, false)
+  assert.match(x.C1.reason, /^head unknown: the review reported no head, so it cannot show that it read the head the checks ran on \(\S+\)$/)
+  assert.deepEqual(fixCalls('C1').map(c => c.label), [])
+})
+await check('a bot answer check whose review read another head than its test, or names none, stops the PR', async () => {
+  for (const [head, said] of [['sha-stale', /^bot answer check: head moved: the checks ran on \S+ and the review on sha-stale/], [undefined, /^bot answer check: head unknown: the review reported no head/]]) {
+    const x = await hooked(only1('C2'), (p, o) => o.label === 'botreview:C2#1' ? { summary: 's', findings: [], sweep: [], headSha: head } : undefined)
+    assert.equal(x.C2.ready, false)
+    assert.match(x.C2.reason, said)
+    assert.ok(!calls.some(c => c.label.startsWith('fix:C2#bots')), 'no fix of findings read on another head')
+  }
+})
 await check('a fix round that pushed nothing shows as fixChanged false in the evaluate prompt', async () => {
   await hooked(only1('C1'), (p, o) => o.label === 'review:C1#1' ? reviewOf([f('major', 'x')]) : o.label === 'fix:C1#1' ? { summary: 's', changed: false } : undefined)
   const ev = calls.find(c => c.label === 'evaluate:wave')
@@ -4908,7 +4942,7 @@ const headed = (r, id = 'C1') => { if (r.headSha) lastHead[id] = r.headSha; retu
 const passHook = (over = {}, id = 'C1') => (p, o) => {
   if (o.label === `review:${id}#1`) return reviewOf([minorOf(), f('minor', 'unmarked nit', { file: 'src/b.js' }), f('minor', 'design nit', { file: 'src/c.js', fileIssue: true, ...BAR })])
   if (o.label === `minorfix:${id}`) return { changed: true, headSha: 'fixsha', fixed: [1], summary: 'renamed', ...over.fix }
-  if (o.label === `minorreview:${id}`) return { ...reviewOf(over.findings || [], over.invariants ? { invariants: over.invariants } : {}), unconfirmed: over.unconfirmed || [], ...(over.reviewHead ? { headSha: over.reviewHead } : {}) }
+  if (o.label === `minorreview:${id}`) return { ...reviewOf(over.findings || [], over.invariants ? { invariants: over.invariants } : {}), unconfirmed: over.unconfirmed || [], ...('reviewHead' in over ? { headSha: over.reviewHead } : {}) }
   if (o.label === `test:${id}#minor1`) return headed({ pass: over.testPass !== false, headSha: 'sha-minor', checks: [{ name: 'lint', pass: over.testPass !== false }] }, id)
   if (o.label.startsWith(`minorrevert:${id}`) && over.revert) return headed(over.revert, id)
   if (o.label.startsWith(`minorrevert:${id}`)) return headed({ reverted: true, headSha: 'sha-revert', summary: 'reverted' }, id)
@@ -4921,6 +4955,12 @@ await check('a minor check whose review read another head than its test stops th
   assert.match(x.C1.reason, /^needs human: minor pass: head moved: the checks ran on sha-minor and the review on sha-stale/)
   assert.deepEqual(labelsOf(/^minorrevert:/), [], 'which head the commits are on is not known')
   assert.deepEqual(labelsOf(/^(docs|open):/), [])
+})
+await check('a minor check whose review names no head stops the PR for a person and reverts nothing', async () => {
+  const x = await hooked(only1('C1'), passHook({ reviewHead: undefined }))
+  assert.equal(x.C1.ready, false)
+  assert.match(x.C1.reason, /^needs human: minor pass: head unknown: the review reported no head/)
+  assert.deepEqual(labelsOf(/^minorrevert:/), [])
 })
 await check('a minor check whose review read a prefix of its test head goes on', async () => {
   const x = await hooked(only1('C1'), passHook({ reviewHead: 'sha-mi' }))

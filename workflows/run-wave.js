@@ -765,7 +765,10 @@ const headIn = pr => `You are in a fresh git worktree of ${REPO}. Check out the 
 // The reviewer reads the head from its worktree's repo, which a push from elsewhere can leave behind the tester's fresh
 // clone: a round whose two heads differ saw no one head, so nothing it found or passed counts.
 const headsDiffer = (a, b) => !!a && !!b && !a.startsWith(b) && !b.startsWith(a)
-const movedBetween = (test, review) => `head moved: the checks ran on ${test.headSha} and the review on ${review.headSha}, so no one head was both tested and reviewed`
+// A review that names no head cannot show which one it read, so it counts as moved.
+const headMoved = (test, review) => !review.headSha
+  ? `head unknown: the review reported no head, so it cannot show that it read the head the checks ran on (${test.headSha || 'none'})`
+  : headsDiffer(test.headSha, review.headSha) ? `head moved: the checks ran on ${test.headSha} and the review on ${review.headSha}, so no one head was both tested and reviewed` : null
 const freshBranch = (prefix, pr, n) => `\`git fetch origin && git checkout -B ${prefix}-${pr.id}-r${n} origin/${pr.branch}\` (a new local name, because another worktree may hold ${pr.branch}). Push with \`git push origin HEAD:${pr.branch}\`.`
 
 const designRulesText = pr => {
@@ -1557,7 +1560,8 @@ async function reviewLoop(pr, startRound, history, minors, loopState) {
     }
     const row = historyRow(round, outcome, blocking, split.conflicts)
     history.push(row)
-    if (review && headsDiffer(test.headSha, review.headSha)) return halt(movedBetween(test, review), { lastFindings: blocking, lastTest: test })
+    const moved = review && headMoved(test, review)
+    if (moved) return halt(moved, { lastFindings: blocking, lastTest: test })
     const conflict = pr.kind !== 'plan' && blocking.find(f => /^plan conflict:/i.test(f.title))
     if (conflict) {
       delete row.themes
@@ -1760,8 +1764,9 @@ async function minorPass(pr, signedSha, history, minors) {
     split = splitFindings([[review.findings.concat(failedInvariants(review)), 'minor-check'], [outcome.findings, 'test']])
     Object.assign(row, historyRow('minor1', outcome, split.blocking, split.conflicts))
     // Not reverted: which head the pass's commits are on is not known.
-    if (headsDiffer(test.headSha, review.headSha)) {
-      row.stop = movedBetween(test, review)
+    const moved = headMoved(test, review)
+    if (moved) {
+      row.stop = moved
       return { headSha: test.headSha, fixed: [], report: { ran: true, kept: false, why: row.stop }, moved: row.stop }
     }
     log(`${pr.id} minor check: tests ${outcome.pass ? 'pass' : 'fail'}, ${split.blocking.length} blockers/majors`)
@@ -1808,6 +1813,12 @@ async function checkNewCode(pr, { tag, label, role, what, reviewPrompt }, histor
     minors.push(...split.minors)
     const row = historyRow(`${tag}${round}`, outcome, blocking, split.conflicts)
     history.push(row)
+    // Only a reviewer that checked out the head can have read another one; the land-fix check reads a file.
+    const moved = ROLES[role].head && headMoved(test, review)
+    if (moved) {
+      row.stop = `${what}: ${moved}`
+      return { ok: false, reason: row.stop, lastFindings: blocking }
+    }
     log(`${pr.id} ${what} ${round}: tests ${outcome.pass ? 'pass' : 'fail'}, ${blocking.length} blockers/majors`)
     if (outcome.pass && blocking.length === 0) return { ok: true, headSha: test.headSha || review.headSha }
     if (round === BOT_CHECK_ROUNDS) {
