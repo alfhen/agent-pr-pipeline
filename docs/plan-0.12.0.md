@@ -2,10 +2,10 @@
 
 ## Status (2026-12-12)
 
-- Reviewed in five pipeline runs on 2026-12-12. The last run had one open finding, on the fixtures of three QA lines. It is fixed here, and no later run checked that fix. Nothing is built.
+- Reviewed in five pipeline runs on 2026-12-12. The last run had one open finding, on the fixtures of three QA lines. It is fixed here, and no later run checked that fix. Nothing was built then.
 - Built on release 0.11.1 (2e11ad6). Line numbers are from that base. Each Touches line names functions, sections and case titles, because line numbers move.
 - Written from a triage of the open issues against the code, the pipeline ledger (196 merged PRs) and the transcripts of 2,091 pipeline agents.
-- 2026-12-14: wave 1 is merged. AC (#975) and RH (#976) landed through the land script. The merge gate could not clear LC (#977) and TF (#978), because rule A cannot read CodeRabbit's new review layout (#979), so the maintainer merged both by hand. Entry NL, in a new wave 1b, fixes the gate before wave 2.
+- 2026-12-14: wave 1 is merged. AC (#975) and RH (#976) landed through the land script. The merge gate could not clear LC (#977), because rule A cannot read CodeRabbit's new review layout (#979), nor TF (#978), whose CodeRabbit run on the head was skipped. The maintainer merged both by hand. Entry NL, in a new wave 1b, fixes the gate before wave 2.
 
 ## Summary in plain words
 
@@ -47,7 +47,7 @@ Cost is in weighted tokens: input 1, cache read 0.1, 5-minute cache write 1.25, 
 
 Taken by the maintainer on 2026-12-12:
 
-- The scope is cost and reliability, in about eight PRs.
+- The scope is cost and reliability, in about eight PRs. NL (2026-12-14) makes it nine.
 - The five writers (implementer, fixer, bot-answerer, docs-writer, land-fixer) keep shell, file tools, skills and Context7, and lose every other MCP server. QA keeps all its tools.
 - `release.sh` accepts a PR that was merged by hand only when the maintainer names its number in the conversation.
 - A reviewer checks each bot finding that the answer agent fixed or declined and that the bot ranked major or higher. Smaller findings are listed in the result.
