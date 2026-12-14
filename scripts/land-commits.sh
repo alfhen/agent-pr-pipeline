@@ -13,11 +13,11 @@
 # A write of the output that fails ends with 1, so a cut output never looks like a complete one.
 # LAND_COMMITS_REMOTE: a local path used in place of the GitHub URL, for tests.
 usage="usage: land-commits.sh [--check] [--base <sha>] <owner/repo> <before> <after> <tmp dir>"
-check=0; floor=""
+check=0; floor=""; based=0
 while [ "${1:0:2}" = "--" ]; do
   case "$1" in
     --check) check=1; shift ;;
-    --base) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; floor=$2; shift 2 ;;
+    --base) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; floor=$2; based=1; shift 2 ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
@@ -31,7 +31,8 @@ blob() { git rev-parse -q --verify "$1:$2" 2>/dev/null || echo none; }
 for sha in "$before" "$after"; do
   [[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || fail "not a commit sha: $sha"
 done
-[ -z "$floor" ] || [[ "$floor" =~ ^[0-9a-f]{40}$ ]] || fail "the base is not a full sha: $floor"
+# An empty --base is a base that is not a full sha, not a missing option, so it must not fall back to origin/HEAD.
+[ "$based" = 0 ] || [[ "$floor" =~ ^[0-9a-f]{40}$ ]] || fail "the base is not a full sha: $floor"
 
 mkdir -p "$tmp" && dir=$(mktemp -d "$tmp/land-commits.XXXXXX") || fail "cannot make a clone folder"
 trap 'rm -rf "$dir"' EXIT
@@ -40,7 +41,7 @@ cd "$dir" || fail "cannot enter the clone"
 git rev-parse --quiet --verify origin/HEAD >/dev/null || fail "the clone has no default branch"
 git rev-parse --quiet --verify "$before^{commit}" >/dev/null || fail "cannot read $before"
 git rev-parse --quiet --verify "$after^{commit}" >/dev/null || fail "cannot read $after"
-if [ -n "$floor" ]; then
+if [ "$based" = 1 ]; then
   git rev-parse --quiet --verify "$floor^{commit}" >/dev/null || fail "cannot read the base $floor"
 else
   floor=origin/HEAD

@@ -249,7 +249,7 @@ test('with the standard output closed, the plain form ends with exit code 1 and 
   assert.deepEqual(folderEntries(t), [])
 })
 
-test('a base that is not 40 hex characters, or is no commit of the clone, is refused by both forms with one line', () => {
+test('a base that is empty, is not 40 hex characters, or is no commit of the clone, is refused by both forms with one line', () => {
   const { t, second } = twoFixes()
   const good = must(t.work, 'rev-parse', 'origin/main')
   for (const flags of [['--check'], []]) {
@@ -259,6 +259,10 @@ test('a base that is not 40 hex characters, or is no commit of the clone, is ref
     assert.equal(short.status, 1)
     assert.equal(short.stdout, '')
     assert.equal(short.stderr, `land-commits: the base is not a full sha: ${good.slice(0, 7)}\n`)
+    const empty = run(t, t.before, second, ...flags, '--base', '')
+    assert.equal(empty.status, 1)
+    assert.equal(empty.stdout, '')
+    assert.equal(empty.stderr, 'land-commits: the base is not a full sha: \n')
     const none = 'e'.repeat(40)
     assert.notEqual(git(t.work, 'cat-file', '-e', `${none}^{commit}`).status, 0)
     const gone = run(t, t.before, second, ...flags, '--base', none)
