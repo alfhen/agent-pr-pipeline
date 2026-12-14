@@ -10,7 +10,7 @@
 # `evalsMeta.accepted.coverage` is the coverage of the accepted writer answer. It is left out when that answer holds none, when any
 # accepted dispute change is replayed (a change can alter what an eval covers, even one that leaves its kind, statement and check as
 # they were), and for a given list read from a check prompt, which has no coverage. A missing coverage never refuses an answer.
-# A verifier result older than an accepted change of its eval is left out, unless the change left the eval's kind, statement and check as they were.
+# A verifier result older than an accepted change of its eval is left out, unless the change left the eval's kind, statement, check and stability flag as they were.
 # A list that the run was given in prs[].evals or resume.evals is never written to disk, so it cannot be recovered from a journal:
 # give it again. A transcript folder shows it in the accepted `evalsarch:<pr>#1` (or `evalsproduct:<pr>#1`) prompt, and the script
 # reads it from there when that prompt holds the list once.
@@ -117,7 +117,7 @@ out=$(printf '%s' "$steps" | jq -e --arg pr "$pr" '
                 (.list | map(select(.id == $did)) | first) as $old
                 | .list |= map(if .id == $did then $d.answer.eval else . end)
                 | .replayed = true
-                | if ["kind", "statement", "check"] | all(. as $k | $old[$k] == $d.answer.eval[$k]) then . else .changed[$did] = $d.i end
+                | if (["kind", "statement", "check"] | all(. as $k | $old[$k] == $d.answer.eval[$k])) and (($old.stability // false) == ($d.answer.eval.stability // false)) then . else .changed[$did] = $d.i end
               end
           else . end)) as $acc
     | if $acc.refuse then empty else

@@ -69,3 +69,24 @@ for (const name of ['agents/verifier.md', 'verify prompt']) {
     assert.match(texts[name], /TypeError in the test body is such a failure/);
   });
 }
+
+const sentences = text => text.split(/(?<=\.)\s/);
+const has = (text, ...tests) => sentences(text).some(s => tests.every(t => t.test(s)));
+
+for (const [name, text] of Object.entries(texts)) {
+  test(`${name}: a command or script check with no test file is run without the change`, () => {
+    assert.ok(has(text, /script/i, /no test file/i, /without the change/));
+  });
+
+  test(`${name}: a guard taken out with the change is fails-without-change`, () => {
+    assert.ok(has(text, /guard/i, /fails-without-change/));
+  });
+
+  test(`${name}: not-applicable is never given to a behaviour or error path eval outside the exceptions`, () => {
+    assert.ok(has(text, /never/i, /not-applicable/, /behaviour/, /error path/, /except/));
+  });
+
+  test(`${name}: no test for the eval is only for a check that is neither a command nor a test`, () => {
+    assert.ok(has(text, /no test for the eval/, /neither/i, /command/));
+  });
+}

@@ -59,3 +59,13 @@ test('E03b-8 and E03b-9: kinds that pass by design are not-applicable, an unmapp
 test('F659: a tests-only branch gets not-applicable and no break check', () => {
   assert.match(body, /a script found that every file the PR changes is a test[^.]*`not-applicable`[^.]*`tests only: no change to take out`/);
 });
+
+const sentencesOf = text => text.replace(/`/g, '').split(/(?<=\.)\s/);
+
+test('VE-11: the role file holds the script rule, the guard rule, the never rule and the no-test cause', () => {
+  const S = sentencesOf(body);
+  assert.ok(S.some(s => /script/i.test(s) && /no test file/i.test(s) && /without the change/.test(s)));
+  assert.ok(S.some(s => /guard/i.test(s) && /fails-without-change/.test(s)));
+  assert.ok(S.some(s => /never/i.test(s) && /not-applicable/.test(s) && /behaviour/.test(s) && /error path/.test(s)));
+  assert.ok(S.some(s => /no test for the eval/.test(s) && /neither/i.test(s) && /command/.test(s)));
+});

@@ -3,6 +3,50 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
+const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+const src = read('workflows/run-wave.js').replace('export const meta', 'const meta')
+const runWave = new Function('args', 'agent', 'parallel', 'log', `return (async () => { ${src} })()`)
+
+// The first evals writer prompt of a run with a fake agent.
+const writerPrompt = async () => {
+  let prompt = null
+  const agent = async (p, o) => {
+    if (o.label === 'evals:C1') { prompt ??= p; return null }
+    if (o.label.startsWith('preflight')) return { ok: true, exists: true, goals: 3, nonGoals: 2, missing: [] }
+    return null
+  }
+  const parallel = async thunks => Promise.all(thunks.map(t => t().catch(() => null)))
+  await runWave({ evals: true, repo: 'o/r', tmp: '/x', plan: 'docs/p.md', architecture: 'docs/design.md', goals: 'docs/goals.md', pluginRoot: '/plug', prs: [{ id: 'C1', title: 't', branch: 'b1' }] }, agent, parallel, () => {})
+  return prompt
+}
+const normal = s => s.replace(/`/g, '').replace(/\s+/g, ' ')
+const sentencesIn = s => normal(s).split(/(?<=\.)\s/)
+const skill = read('skills/pr-pipeline/SKILL.md')
+const section = (from, to) => skill.slice(skill.indexOf(from), skill.indexOf(to, skill.indexOf(from)))
+const prompt = await writerPrompt()
+const rulesPart = prompt.slice(prompt.indexOf('Rules for the list'))
+const places = { 'agents/evals-writer.md': read('agents/evals-writer.md'), 'evals prompt rules': rulesPart, 'SKILL.md step 1': section('1. **Implement.**', '\n2. ') }
+
+test('the sim run gave a writer prompt with the shared rules', () => {
+  assert.ok(rulesPart.length > 100)
+})
+
+for (const [name, text] of Object.entries(places)) {
+  test(`${name}: an entry that changes how items are paired gets an eval for equal inputs and one for a partly paired rest`, () => {
+    assert.ok(sentencesIn(text).some(s => /equal inputs/i.test(s) && /partly paired/i.test(s) && /paired, matched or compared/i.test(s)))
+  })
+}
+
+test('the writer file sets stability only on a regression eval and names the number of runs in the check', () => {
+  const S = sentencesIn(places['agents/evals-writer.md'])
+  assert.ok(S.some(s => /stability/.test(s) && /regression/.test(s) && /flaky/.test(s) && /\bruns\b/.test(s)))
+})
+
+test('SKILL.md names the refusal text in step 1 and the flag in step 2', () => {
+  assert.ok(places['SKILL.md step 1'].includes('has stability and is not a regression'))
+  assert.match(section('2. **Test from a clean clone.**', '\n3. '), /stability/)
+})
+
 const rules = readFileSync(new URL('../agents/evals-writer.md', import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('- '))
 
 test('one rule holds the list size for an issue and for a batch PR', () => {

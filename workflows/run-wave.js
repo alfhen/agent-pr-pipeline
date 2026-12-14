@@ -294,6 +294,7 @@ const breakCheckOf = (pr, byId) => {
   }
   return Object.values(out).some(a => a.length) ? out : null
 }
+const FLAKE_UNPROVEN = 'flake fix not proven: the test passed every run, but it also never failed here before the fix'
 const verifyOutcome = (pr, verify) => {
   const base = testOutcome(pr, verify)
   const trusted = ciChecksState[pr.id] || []
@@ -333,6 +334,7 @@ const verifyOutcome = (pr, verify) => {
     if (x.refused) covered.push(`extra check ${x.name} (refused)`)
     else if (!x.pass) findings.push({ via: 'extra check', severity: 'major', title: `extra check failed: ${x.name}`, detail: x.evidence || '' })
   }
+  for (const e of evalListOf(pr)) if (e.stability === true && passed.includes(e.id)) covered.push(`${e.id} (${FLAKE_UNPROVEN})`)
   untestedFor(pr).evals = covered
   const breakCheck = asked && BREAK_CHECK && !testsOnly ? breakCheckOf(pr, byId) : null
   if (breakCheck) breakCheckState[pr.id] = breakCheck
@@ -485,7 +487,7 @@ const EVALS = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { id: { type: 'string' }, kind: { type: 'string', enum: EVAL_KINDS }, statement: { type: 'string' }, check: { type: 'string' }, test: { type: 'string' } },
+        properties: { id: { type: 'string' }, kind: { type: 'string', enum: EVAL_KINDS }, statement: { type: 'string' }, check: { type: 'string' }, test: { type: 'string' }, stability: { type: 'boolean', description: 'true only for a regression eval about a flaky test that is stable now' } },
         required: ['id', 'kind', 'statement', 'check'],
       },
     },
@@ -505,7 +507,7 @@ const DISPUTE = {
   type: 'object',
   properties: {
     ruling: { type: 'string', enum: ['keep', 'change'] }, reason: { type: 'string' },
-    eval: { type: 'object', properties: { id: { type: 'string' }, kind: { type: 'string', enum: EVAL_KINDS }, statement: { type: 'string' }, check: { type: 'string' }, test: { type: 'string' } }, required: ['id', 'kind', 'statement', 'check'] },
+    eval: { type: 'object', properties: { id: { type: 'string' }, kind: { type: 'string', enum: EVAL_KINDS }, statement: { type: 'string' }, check: { type: 'string' }, test: { type: 'string' }, stability: { type: 'boolean' } }, required: ['id', 'kind', 'statement', 'check'] },
   },
   required: ['ruling', 'reason'],
 }
@@ -763,7 +765,7 @@ const IO = {
 const fastText = FAST_CHECKS.map(c => `\`${c}\``).join(', ')
 const ownE2e = `the e2e test files this branch adds or changes (\`git diff --name-only --diff-filter=d origin/HEAD...HEAD | grep -E '${E2E_PATTERN}'\`), run with \`${E2E_COMMAND}\` where {files} is that list; skip this when the list is empty. Do not run the full e2e suite`
 // Only runPRSteps sets pr.evals, after the list passed evalsVerdict and the reviewers.
-const evalsText = pr => pr.evals ? `\nEvals (what must be true when this PR is done; the list is settled, no agent edits it):\n${JSON.stringify(pr.evals.map(e => ({ id: e.id, kind: e.kind, statement: e.statement, check: e.check })), null, 1)}` : ''
+const evalsText = pr => pr.evals ? `\nEvals (what must be true when this PR is done; the list is settled, no agent edits it):\n${JSON.stringify(pr.evals.map(e => ({ id: e.id, kind: e.kind, statement: e.statement, check: e.check, ...(e.stability === true ? { stability: true } : {}) })), null, 1)}` : ''
 const prBlock = (pr, withEvals = true) => `PR: ${pr.id} - ${pr.title}\nBranch: ${pr.branch}\nKind: ${pr.kind || 'code'}${pr.quickState ? `\nQuick-fix entry (the brief for this PR, from issue #${pr.quick.issue}):\n${pr.quickState.brief}` : ''}\nNotes for this PR:\n${pr.notes || '(none)'}${decided(pr)}${withEvals ? evalsText(pr) : ''}`
 const cloneTo = (dir, pr) => `\`rm -rf ${TMP}/${dir} && git clone https://github.com/${REPO}.git ${TMP}/${dir} && cd ${TMP}/${dir} && git checkout ${pr.branch}\``
 // The reviewer reads the head in a worktree of its own from what the repo already holds, so a provider whose sandbox
@@ -817,6 +819,8 @@ const evalsRules = pr => `Rules for the list (the writer and the evals check use
 - For each rule of the entry that selects by an identity (a login, an App, a name, an owner), one eval has a fixture in which only that identity differs, and it expects that the code does not count it.
 - An eval of kind \`regression\` holds its expected result in the test. A test that compares with the default branch and is skipped when the default branch already has the change is refused.
 - A check that names a helper of a test file must be able to run at the place where the entry puts the new test: the helper is defined before that place.
+- An entry that changes how items are paired, matched or compared gets an eval for equal inputs and one for a partly paired rest, where only some items have a partner.
+- The flag \`stability: true\` is valid only on an eval of kind \`regression\`, for a claim that a flaky test is stable now, and its check names the number of runs.
 - When the code of the entry reads a kind of file that the repo already holds (a plan, a doc, a config file, a workflow file, the output of a tool), at least one eval of kind behaviour, error path or regression runs that code on a real file of that kind, copied from the default branch or named by its path there, and not only on a fixture the eval makes up. When no real file of that kind exists, say so in notes, and this rule does not apply.`
 
 const evalsPrompt = (pr, attempt, last) => `${ctx(pr)}
@@ -840,7 +844,8 @@ ${JSON.stringify(coverage, null, 1)}
 Judge each item: do the evals it names cover it?
 Which bullet, invariant, issue or brief line of the entry has no item? Each such gap means verdict \`needs-change\`, and you name each gap in the notes. A line that names only a step after the build (the text or title of the pull request, labels, CI, a merge or a release) gets no item, and its missing item is not a gap; for a line that also names something testable, the testable part still needs an item.`
 
-const sameEval = (a, b) => ['id', 'statement', 'kind', 'check', 'test'].every(k => a[k] === b[k])
+// The stability flag changes what a pass means, so two evals that differ only in it are not the same eval.
+const sameEval = (a, b) => ['id', 'statement', 'kind', 'check', 'test'].every(k => a[k] === b[k]) && !!a.stability === !!b.stability
 const unchangedIds = (list, checkedList) => list.filter(e => e && checkedList.some(o => o && sameEval(e, o))).map(e => e.id)
 const recheckText = (list, checked) => {
   const ids = unchangedIds(list, checked.evals)
@@ -885,7 +890,7 @@ Task: verify the branch from a clean clone. Run every check below, then each eva
 2. Run in order: ${fastText}. Then run ${ownE2e}.
 ${relatedStep}${RELATED_TESTS ? 4 : 3}. Run the check of each eval, in order, and compare the result with what it says must be true. An eval is a fixed requirement: you cannot change, drop or reword it.
 ${RELATED_TESTS ? 5 : 4}. You may add up to 3 checks of your own that the builder did not see, and report each in \`extra\`.
-${BREAK_CHECK ? `${RELATED_TESTS ? 6 : 5}. Break check. ${testsOnly ? `A script found that every file the PR changes is a test or a docs Markdown file (under a docs folder, or README, CHANGELOG or CONTRIBUTING, never an agent prompt or an agent-instruction file), and at least one is a test, so there is no change to take out: set \`breakCheck\` not-applicable with the \`breakWhy\` \`${TESTS_ONLY_WHY}\` for every eval, and run no break check.` : `Only when no eval failed and none has no result (a ci result is allowed): for each eval of kind behaviour or error path with the result pass, find the test that ran its check (set \`test\`), take the change out of the files that are not tests in your clone, run the test, and restore the clone. Reset a file the PR changes with \`git checkout $(git merge-base origin/HEAD HEAD) -- <file>\`, so only the PR's change comes out. Delete a file the PR adds, because it is not on origin/HEAD. Push nothing. Set \`breakCheck\` to fails-without-change when the test fails without the change for any reason other than a load, import, syntax, missing-file or exit 127 error. A TypeError in the test body is such a failure. A load, import, syntax, missing-file or exit 127 error is not that: set not-run. A not-run reason in \`breakWhy\` names which cause applied: load, import, syntax, missing file, exit 127, case cannot run alone, or no test for the eval. One exception to the not-run rule above: a missing-file, import, or exit 127 error in the run without the change is fails-without-change when the missing file is one the change adds (a new file in the diff). It is not-run only when the test file itself fails to load for a cause other than a missing file the change adds, or when a file the change does not add fails to load. When a test file stops at its first failing case, run each case alone with the runner's filter by case name, so each case can be proven. Run the case alone with the change first, and count its failure alone without the change only when it passed alone with the change; otherwise judge it from the full-file run. The full-file run counts as fails-without-change only when the eval's own case ran in that run and failed. A case that cannot run alone with the change gives not-run with the cause case cannot run alone, even when its full-file run fails without the change. Set passes-without-change when the test still passes. Set not-applicable for kinds regression, quality bar, size limit, time bound and reference. Also set not-applicable for a behaviour or error path eval when the code that its test checks is defined in a test file that the PR changes, because taking the change out of the files that are not tests cannot change that result: the \`breakWhy\` starts with \`subject in test file \` and names that file. A test that only calls a helper of its own file, and through it runs a changed source file, is not that case: it still gets the break check. Set not-run, with the reason, when you cannot map the eval to a test. A ci eval gets no break check.`}\n` : ''}Return ${returnChecks}, \`evals\`: one row per eval id with result pass, fail or ci, the evidence (the output that shows it) and, for ci, \`ciCheck\`: the name of the CI check that covers it, used only when the sandbox refused the command${BREAK_CHECK ? `, and \`test\`, \`breakCheck\` and \`breakWhy\` from the break check` : ''}, and \`extra\`: your own checks with name, pass and evidence.
+${BREAK_CHECK ? `${RELATED_TESTS ? 6 : 5}. Break check. ${testsOnly ? `A script found that every file the PR changes is a test or a docs Markdown file (under a docs folder, or README, CHANGELOG or CONTRIBUTING, never an agent prompt or an agent-instruction file), and at least one is a test, so there is no change to take out: set \`breakCheck\` not-applicable with the \`breakWhy\` \`${TESTS_ONLY_WHY}\` for every eval, and run no break check.` : `Only when no eval failed and none has no result (a ci result is allowed): for each eval of kind behaviour or error path with the result pass, find the test that ran its check (set \`test\`), take the change out of the files that are not tests in your clone, run the test, and restore the clone. Reset a file the PR changes with \`git checkout $(git merge-base origin/HEAD HEAD) -- <file>\`, so only the PR's change comes out. Delete a file the PR adds, because it is not on origin/HEAD. Push nothing. Set \`breakCheck\` to fails-without-change when the test fails without the change for any reason other than a load, import, syntax, missing-file or exit 127 error. A TypeError in the test body is such a failure. A load, import, syntax, missing-file or exit 127 error is not that: set not-run. A not-run reason in \`breakWhy\` names which cause applied: load, import, syntax, missing file, exit 127, case cannot run alone, or no test for the eval. One exception to the not-run rule above: a missing-file, import, or exit 127 error in the run without the change is fails-without-change when the missing file is one the change adds (a new file in the diff). It is not-run only when the test file itself fails to load for a cause other than a missing file the change adds, or when a file the change does not add fails to load. When a test file stops at its first failing case, run each case alone with the runner's filter by case name, so each case can be proven. Run the case alone with the change first, and count its failure alone without the change only when it passed alone with the change; otherwise judge it from the full-file run. The full-file run counts as fails-without-change only when the eval's own case ran in that run and failed. A case that cannot run alone with the change gives not-run with the cause case cannot run alone, even when its full-file run fails without the change. Set passes-without-change when the test still passes. Set not-applicable for kinds regression, quality bar, size limit, time bound and reference. The one exception: set not-applicable for a behaviour or error path eval when the code that its test checks is defined in a test file that the PR changes, because taking the change out of the files that are not tests cannot change that result: the \`breakWhy\` starts with \`subject in test file \` and names that file. A test that only calls a helper of its own file, and through it runs a changed source file, is not that case: it still gets the break check. When the check of an eval is a command or a script and no test file ran it, run that same check without the change in your clone, and judge the result under the same rule as for a test: a result that breaks what the eval says is fails-without-change, and a load, import, syntax, missing-file or exit 127 error follows the rules above. A guard that exists only because of the change is taken out with the change, and the test that then fails is fails-without-change. Never set not-applicable for an eval of kind behaviour or error path, except for a PR that changes tests only and a subject in a test file. Use the cause no test for the eval only for a check that is neither a command nor a test. Set not-run, with the reason, when you cannot map the eval to a test. A ci eval gets no break check.`}\n` : ''}Return ${returnChecks}, \`evals\`: one row per eval id with result pass, fail or ci, the evidence (the output that shows it) and, for ci, \`ciCheck\`: the name of the CI check that covers it, used only when the sandbox refused the command${BREAK_CHECK ? `, and \`test\`, \`breakCheck\` and \`breakWhy\` from the break check` : ''}, and \`extra\`: your own checks with name, pass and evidence.
 
 Evals (every id needs a result):
 ${evalListOf(pr).map(e => `Eval ${e.id} [${e.kind}] ${e.statement}\n  Check: ${e.check}${e.test ? `\n  Test: ${e.test}` : ''}`).join('\n')}
@@ -2100,6 +2105,9 @@ function evalsVerdict(list, pr, meta) {
     if (!reasonOf(e.statement)) return `eval ${e.id} has no statement`
     if (!reasonOf(e.check)) return `eval ${e.id} has no check`
     if (PR_TEXT.test(e.statement)) return `eval ${e.id} checks the PR, not the code`
+    if (e.stability !== undefined && typeof e.stability !== 'boolean') return `eval ${e.id} has a stability that is not true or false`
+    // A flag on another kind would take the break check away from a behaviour or error path eval.
+    if (e.stability === true && e.kind !== 'regression') return `eval ${e.id} has stability and is not a regression`
   }
   const has = kind => list.some(e => e.kind === kind)
   if (!has('error path') && !reasonOf(m.noErrorPath)) return 'no error path'
@@ -2136,7 +2144,7 @@ const makeRecord = (pr, list, meta, coverage) => ({ pr: pr.id, evals: list, noEr
 const setRecord = (pr, list, meta) => { pr.record = makeRecord(pr, list, meta); recordState[pr.id] = pr.record }
 const usableRecord = (pr, rec) => rec && rec.pr === pr.id && Array.isArray(rec.evals) && rec.evals.length ? rec : null
 const recordOut = rec => ({ evals: rec.evals, evalsMeta: { noErrorPath: reasonOf(rec.noErrorPath), noReference: reasonOf(rec.noReference), algorithm: !!rec.algorithm, accepted: rec } })
-const sameList = (a, b) => a.length === b.length && a.every((e, i) => e && b[i] && ['id', 'kind', 'statement', 'check'].every(k => e[k] === b[i][k]))
+const sameList = (a, b) => a.length === b.length && a.every((e, i) => e && b[i] && ['id', 'kind', 'statement', 'check'].every(k => e[k] === b[i][k]) && !!e.stability === !!b[i].stability)
 
 // A resumed run keeps the disputes and deviations of the earlier run: the one-dispute-per-id rule and the PR body depend on them.
 const resumedList = (pr, key, keep) => pr.resume && Array.isArray(pr.resume[key]) ? pr.resume[key].filter(keep) : []
