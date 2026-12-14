@@ -251,8 +251,9 @@ converted_files() {
     meta=${rec%%$'\t'*}; path=${rec#*$'\t'}
     read -r mode sha stage <<<"$meta"
     [ "$stage" = 0 ] || { cc_done 0; return 0; }
-    case "$mode" in 100644|100755) ;; *) continue ;; esac
     { [ -f "$wt/$path" ] && [ ! -L "$wt/$path" ]; } || continue
+    # A regular file that replaced a tracked symlink holds bytes that Git did not store, so its id is compared like any other.
+    case "$mode" in 100644|100755|120000) ;; *) continue ;; esac
     P[n]=$path; B[n]=$sha; n=$((n + 1)); printf '%s\0' "$path" >>"$lst"
   done <"$stg"
   while IFS= read -r -d '' path; do
@@ -289,7 +290,10 @@ converted_files() {
   git -C "$wt" hash-object --no-filters --stdin-paths <"$cand" >"$h2" 2>/dev/null || { cc_done 0; return 0; }
   n=$(wc -l <"$cand"); [ "$(wc -l <"$h1")" -eq "$n" ] && [ "$(wc -l <"$h2")" -eq "$n" ] && [ "$(wc -l <"$exp")" -eq "$n" ] || { cc_done 0; return 0; }
   # An untracked file has no blob (-), so two ids decide.
-  if paste -d' ' "$exp" "$h1" "$h2" | awk 'NF != 3 || $2 != $3 || ($1 != "-" && $1 != $2) { bad = 1 } END { exit bad }'; then cc_done 1; return; fi
+  # The rows go to a file first: in a pipe, a failed paste with no output would pass the awk check.
+  paste -d' ' "$exp" "$h1" "$h2" >"$lst" 2>/dev/null || { cc_done 0; return 0; }
+  [ "$(wc -l <"$lst")" -eq "$n" ] || { cc_done 0; return 0; }
+  if awk 'NF != 3 || $2 != $3 || ($1 != "-" && $1 != $2) { bad = 1 } END { exit bad }' <"$lst"; then cc_done 1; return; fi
   cc_done 0; return 0
 }
 # staged_changes: 0 when a file differs in the index from HEAD and from the working tree. The patch cannot hold such a file.

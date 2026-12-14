@@ -1336,6 +1336,23 @@ test('a symlink, a gitlink and a file deleted on disk are not candidates', () =>
   assert.ok(hasLine(r, /^ARCHIVED .* \(dry run: not written\)$/), r.out)
   assert.ok(!hasLine(r, /^KEPT/) && !hasLine(r, /cannot/), r.out)
 })
+test('a regular file that replaced a tracked symlink keeps the worktree', () => {
+  const t = build(); must(t.repo, 'config', 'core.autocrlf', 'input')
+  symlinkSync('a.txt', join(t.repo, 'ln')); commitAll(t, 'link')
+  const w = t.doneWt('wf_x-1')
+  rmSync(join(w.path, 'ln')); writeFileSync(join(w.path, 'ln'), 'other bytes\n'); ageAll(w.path, 8 * DAY)
+  const r = sweep(t)
+  keptAndThere(t, r, w, 'converted files'); notRemoved(r, w)
+  assert.equal(readFileSync(join(w.path, 'ln'), 'utf8'), 'other bytes\n')
+})
+test('a failed paste of the id rows keeps the worktree', () => {
+  const t = build(); must(t.repo, 'config', 'core.autocrlf', 'true')
+  const w = t.doneWt('wf_x-1'); writeFileSync(join(w.path, 'n.txt'), 'x\n'); ageAll(w.path, 8 * DAY)
+  const d = fakeGit(t).PATHPRE
+  writeFileSync(join(d, 'paste'), '#!/bin/sh\necho "fake paste: failed" >&2\nexit 1\n'); chmodSync(join(d, 'paste'), 0o755)
+  const r = sweep(t, { env: { ...fakeGit(t), FAKE_GIT_MODE: 'none' } })
+  keptAndThere(t, r, w, 'converted files'); notRemoved(r, w)
+})
 test('a candidate whose path holds a newline, ends in CR or starts with a double quote keeps the worktree', () => {
   const names = [['a\nb.txt', null], ['cr.txt\r', 'cr.txt'], ['"q.txt"', 'q.txt']]
   for (const [name, twin] of names) {
