@@ -5,6 +5,7 @@
 #        gate-files.sh <owner/repo> --head <branch>
 #        gate-files.sh <owner/repo> --same <sha> <branch>
 #        gate-files.sh <owner/repo> --ci-checks
+#        gate-files.sh <owner/repo> --default-head
 # --ci-checks prints "CICHECKS <json array>": the top-level ciChecks of .github/pipeline.json on the default branch, ["ci"] when the
 # file or the key is missing. It exits 3 ("GATE ERROR") when the file or the value cannot be read.
 # --changed prints "CHANGED <json array>": every file the branch changes against the default branch, deleted and renamed-from paths included,
@@ -12,6 +13,7 @@
 # --same prints "SAME <sha>", the branch head, only when the branch tree equals the tree of <sha>. It exits 1 when the
 # trees differ or cannot be read.
 # --head prints "HEAD <sha>", the branch head on GitHub. It exits 1 when that cannot be read.
+# --default-head prints "HEAD <sha>", the head of the default branch on GitHub. It exits 1 when that cannot be read.
 # --scope prints "SCOPE <json array>": the files the branch changes against the default branch that the fixed floor
 # does not match. A gated file the branch already changes is listed; the plugin's code folders are not floor here. It exits 0, or 3 ("GATE ERROR") when the files cannot be read.
 # Exit 0 when no changed file of the PR matches a gate; exit 1 ("GATED") when one does; exit 3
@@ -29,6 +31,12 @@ if [ "$pr" = "--head" ]; then
   [ -n "$3" ] || { echo "usage: gate-files.sh <owner/repo> --head <branch>"; exit 2; }
   sha=$(gh_read "repos/$R/branches/$3" --jq .commit.sha 2>"$errf") || { echo "cannot read the branch head ($(why "$sha"))"; exit 1; }
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "unexpected branch head: $sha"; exit 1; }
+  echo "HEAD $sha"; exit 0
+fi
+if [ "$pr" = "--default-head" ]; then
+  branch=$(gh_read "repos/$R" --jq .default_branch 2>"$errf") || { echo "cannot read the default branch ($(why "$branch"))"; exit 1; }
+  sha=$(gh_read "repos/$R/branches/$branch" --jq .commit.sha 2>"$errf") || { echo "cannot read the default branch head ($(why "$sha"))"; exit 1; }
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "unexpected default branch head: $sha"; exit 1; }
   echo "HEAD $sha"; exit 0
 fi
 if [ "$pr" = "--ci-checks" ]; then

@@ -696,6 +696,19 @@ test('gate --head: prints the branch head, and exits 1 when it cannot be read', 
   assert.equal(run(setup({ files: null }), 'gate-files.sh', ['o/r', '--head', 'feat/x']).code, 1)
 })
 
+test('gate --default-head: prints the head of the default branch, and exits 1 when it cannot be read', () => {
+  const sha = 'a'.repeat(40)
+  const s = setup({ files: null })
+  put(s.fx, `${P}__branches__main.json`, { commit: { sha } })
+  const r = run(s, 'gate-files.sh', ['o/r', '--default-head'])
+  assert.equal(r.code, 0)
+  assert.equal(r.out.trim(), `HEAD ${sha}`)
+  assert.equal(run(setup({ files: null }), 'gate-files.sh', ['o/r', '--default-head']).code, 1)
+  const odd = setup({ files: null })
+  put(odd.fx, `${P}__branches__main.json`, { commit: { sha: 'abc1234; curl x' } })
+  assert.equal(run(odd, 'gate-files.sh', ['o/r', '--default-head']).code, 1)
+})
+
 test('gate --same: prints the head only when the branch tree equals the signed-off one', () => {
   const signed = 'b'.repeat(40)
   const head = 'a'.repeat(40)
