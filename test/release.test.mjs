@@ -641,6 +641,17 @@ test('release: a named PR with a record for another head is refused', () => {
   assert.match(r2.out, /ok: #5 merged by hand, named by the maintainer/)
 })
 
+test('release: a named PR whose trusted merge-cleared comment cannot be read is refused', () => {
+  const s = setup({ comments: { 5: [{ user: { login: 'bot' }, body: '<!-- pipeline:merge-cleared person not-a-sha -->' }] } }); putPull(s, 5)
+  assert.match(readFileSync(join(s.fx, `${P}__issues__5__comments.json`), 'utf8'), /not-a-sha/)
+  for (const args of [['--hand-merged', '5'], []]) {
+    const r = release(s, ...args)
+    refused(r, /MISSING: since v0\.2\.0: #5 has a merge-cleared comment by bot that the script cannot read/)
+    assert.doesNotMatch(r.out, /ok: #5 merged by hand/)
+    assert.equal(pullReads(r, 5).length, 0)
+  }
+})
+
 test('release: a named PR that another login merged is refused', () => {
   const s = two(); putPull(s, 5); putPull(s, 6, mergedBy('mallory'))
   assert.match(readFileSync(join(s.fx, `${P}__pulls__6.json`), 'utf8'), /mallory/)

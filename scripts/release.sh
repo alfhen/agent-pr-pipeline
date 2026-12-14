@@ -129,6 +129,8 @@ else
       body=$(jq -c 'add // []' <<<"$cm" | jq -r --arg prefix "$PREFIX" --arg user "$user" -f "$here/trusted-comment.jq" 2>/dev/null) \
         || { bad+=("#$num has two merge-cleared comments"); continue; }
       if ! [[ "$body" =~ $cleared ]]; then
+        # A record that exists but cannot be read is not a missing record, so --hand-merged must not cover it.
+        [ "$body" = null ] || { bad+=("#$num has a merge-cleared comment by $user that the script cannot read"); continue; }
         named=0; for x in ${hand[@]+"${hand[@]}"}; do [ "$x" = "$num" ] && named=1; done
         if [ "$named" = 1 ]; then
           pj=$(gh api "repos/$R/pulls/$num" 2>"$errf") || stop "cannot read PR #$num ($(why "$pj"))"
