@@ -119,7 +119,7 @@ else
   if [ "$total" = 0 ]; then miss "nothing to release: no commit since $last"
   elif [ "$n" != "$total" ]; then miss "the commit list since $last is cut ($n of $total)"
   else
-    bad=()
+    bad=(); handok=0
     for c in $commits; do
       cp=$(gh api "repos/$R/commits/$c/pulls" 2>"$errf") || stop "cannot read the pull requests of ${c:0:7} ($(why "$cp"))"
       read -r num head <<<"$(jq -r --arg c "$c" '[.[] | select(.merged_at != null and .merge_commit_sha == $c)] | if length == 1 then "\(.[0].number) \(.[0].head.sha)" else "" end' <<<"$cp")"
@@ -135,7 +135,7 @@ else
         if [ "$named" = 1 ]; then
           pj=$(gh api "repos/$R/pulls/$num" 2>"$errf") || stop "cannot read PR #$num ($(why "$pj"))"
           if [ "$(jq -r --arg u "$user" '.merged_at != null and .merged_by.login == $u and .merged_by.type == "User"' <<<"$pj" 2>/dev/null)" = true ]; then
-            ok "#$num merged by hand, named by the maintainer"; continue
+            ok "#$num merged by hand, named by the maintainer"; handok=$((handok+1)); continue
           fi
           who=$(jq -r '"\(.merged_by.login // "nobody") (\(.merged_by.type // "none"))"' <<<"$pj" 2>/dev/null)
           bad+=("#$num has no merge-cleared comment by $user, and it was named, but GitHub shows it merged by ${who:-an unknown account}, not by $user as a User"); continue
@@ -145,7 +145,9 @@ else
       [ "${BASH_REMATCH[2]}" = "$head" ] || bad+=("#$num: the merge-cleared comment is for ${BASH_REMATCH[2]:0:7}, the merged head is ${head:0:7}")
     done
     for x in ${hand[@]+"${hand[@]}"}; do [[ "$seen" == *" $x "* ]] || bad+=("#$x is not a PR in the range, so --hand-merged does not apply"); done
-    if [ ${#bad[@]} -eq 0 ]; then ok "all $n commits since $last came from PRs with a merge-cleared record"
+    if [ ${#bad[@]} -eq 0 ]; then
+      if [ "$handok" -eq 0 ]; then ok "all $n commits since $last came from PRs with a merge-cleared record"
+      else ok "all $n commits since $last came from PRs with a merge-cleared record or named as merged by hand ($handok by hand)"; fi
     else for b in "${bad[@]}"; do miss "since $last: $b"; done; fi
   fi
 fi

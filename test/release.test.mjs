@@ -610,6 +610,8 @@ test('release: --hand-merged accepts a PR with no record that the GET /user logi
   const r = release(s, '--hand-merged', '6')
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, HAND6)
+  assert.match(r.out, /ok: all 2 commits since v0\.2\.0 came from PRs with a merge-cleared record or named as merged by hand \(1 by hand\)/)
+  assert.doesNotMatch(r.out, /record$/m)
   assert.equal(pullReads(r, 6).length, 1)
   assert.equal(writes(r).length, 1)
   assert.match(writes(r)[0], new RegExp(`^POST /repos/o/r/releases .*target_commitish=${HEAD}`))
