@@ -34,7 +34,7 @@ const planOpenPrompt = async notes => {
     prompts[o.label] = prompt
     if (o.label.startsWith('preflight')) return { ok: true, exists: true, goals: 1, nonGoals: 1, missing: [] }
     if (o.label.startsWith('implement')) return { pushed: true, branch: 'b', summary: 's', acceptanceTestPassed: true }
-    if (o.label.startsWith('review:')) return { summary: 's', findings: [] }
+    if (o.label.startsWith('review:')) return { summary: 's', headSha: 'sha', findings: [] }
     if (o.label.startsWith('test:')) return { pass: true, headSha: 'sha', checks: [{ name: 'lint', pass: true }] }
     if (o.label.startsWith('arch:')) return { verdict: 'fits', summary: 's', newConcepts: [] }
     if (o.label.startsWith('product')) return { verdict: 'aligned', summary: 's', entries: [] }
