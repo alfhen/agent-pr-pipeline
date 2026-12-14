@@ -762,6 +762,10 @@ const cloneTo = (dir, pr) => `\`rm -rf ${TMP}/${dir} && git clone https://github
 // keeps an agent in its folder and off the network runs it without asking. The writers push from worktrees of the same
 // repo, which moves origin/<branch>; only a repo that never saw those pushes needs the one-branch fetch.
 const headIn = pr => `You are in a fresh git worktree of ${REPO}. Check out the branch's head there: \`git checkout --detach origin/${pr.branch}\`. Do not clone the repo. The repo already holds what was pushed to ${pr.branch}, so do not fetch, unless git says origin/${pr.branch} is not there: then run \`git fetch origin ${pr.branch}\` once and check it out again.`
+// The reviewer reads the head from its worktree's repo, which a push from elsewhere can leave behind the tester's fresh
+// clone: a round whose two heads differ saw no one head, so nothing it found or passed counts.
+const headsDiffer = (a, b) => !!a && !!b && !a.startsWith(b) && !b.startsWith(a)
+const movedBetween = (test, review) => `head moved: the checks ran on ${test.headSha} and the review on ${review.headSha}, so no one head was both tested and reviewed`
 const freshBranch = (prefix, pr, n) => `\`git fetch origin && git checkout -B ${prefix}-${pr.id}-r${n} origin/${pr.branch}\` (a new local name, because another worktree may hold ${pr.branch}). Push with \`git push origin HEAD:${pr.branch}\`.`
 
 const designRulesText = pr => {
@@ -1553,6 +1557,7 @@ async function reviewLoop(pr, startRound, history, minors, loopState) {
     }
     const row = historyRow(round, outcome, blocking, split.conflicts)
     history.push(row)
+    if (review && headsDiffer(test.headSha, review.headSha)) return halt(movedBetween(test, review), { lastFindings: blocking, lastTest: test })
     const conflict = pr.kind !== 'plan' && blocking.find(f => /^plan conflict:/i.test(f.title))
     if (conflict) {
       delete row.themes
@@ -1754,6 +1759,11 @@ async function minorPass(pr, signedSha, history, minors) {
     const outcome = testOutcome(pr, test)
     split = splitFindings([[review.findings.concat(failedInvariants(review)), 'minor-check'], [outcome.findings, 'test']])
     Object.assign(row, historyRow('minor1', outcome, split.blocking, split.conflicts))
+    // Not reverted: which head the pass's commits are on is not known.
+    if (headsDiffer(test.headSha, review.headSha)) {
+      row.stop = movedBetween(test, review)
+      return { headSha: test.headSha, fixed: [], report: { ran: true, kept: false, why: row.stop }, moved: row.stop }
+    }
     log(`${pr.id} minor check: tests ${outcome.pass ? 'pass' : 'fail'}, ${split.blocking.length} blockers/majors`)
     if (outcome.nothingRan) why = 'tests did not run'
     else if (!outcome.pass) why = `tests failed: ${outcome.failed.map(c => c.name).join(', ')}`
@@ -2363,6 +2373,7 @@ async function runPRSteps(input) {
   // Unchecked pass commits stay on the head, so a later test run on it fails for a reason no later agent can fix. Those steps
   // are skipped and listed as untested, and a person merges.
   const redHead = !!pass.revertFailed
+  if (pass.moved) return marked({ id: pr.id, ready: false, reason: `needs human: minor pass: ${pass.moved}`, history, minorPass: pass.report, untested: untestedOf(pr), ...minorsOut(), architecture: loopState.reports, product: loopState.product, ...rerunFix(), ...evalsOut() })
   if (pass.outside) return marked({ id: pr.id, ready: false, reason: `needs human: finding outside the minor pass: ${pass.outside.map(f => f.title).join('; ')}`, history, lastFindings: pass.outside, minorPass: pass.report, untested: untestedOf(pr), ...minorsOut(), architecture: loopState.reports, product: loopState.product, ...rerunFix(), ...evalsOut() })
 
   let docs = null

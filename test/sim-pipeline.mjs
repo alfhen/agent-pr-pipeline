@@ -2809,6 +2809,13 @@ const fe = (severity, title, extra = {}) => f(severity, title, { eval: { kind: '
 const moves = id => (p, o) => { const m = new RegExp(`^review:${id}#(\\d+)$`).exec(o.label); return m ? reviewOf([f('major', 'x', { theme: `theme ${m[1]}` })]) : undefined }
 const reviewOf = (findings, extra = {}) => ({ summary: 's', findings, ...extra })
 const fixCalls = id => calls.filter(c => c.label.startsWith(`fix:${id}#`))
+await check('a round whose review read another head than its test stops with head moved and signs nothing off', async () => {
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'review:C1#1' ? reviewOf([], { headSha: 'sha-stale' }) : undefined)
+  assert.equal(x.C1.ready, false)
+  assert.match(x.C1.reason, /^head moved: the checks ran on \S+ and the review on sha-stale, so no one head was both tested and reviewed$/)
+  assert.deepEqual(fixCalls('C1').map(c => c.label), [])
+  assert.deepEqual(calls.filter(c => /^(docs|open):/.test(c.label)).map(c => c.label), [])
+})
 await check('a fix round that pushed nothing shows as fixChanged false in the evaluate prompt', async () => {
   await hooked(only1('C1'), (p, o) => o.label === 'review:C1#1' ? reviewOf([f('major', 'x')]) : o.label === 'fix:C1#1' ? { summary: 's', changed: false } : undefined)
   const ev = calls.find(c => c.label === 'evaluate:wave')
@@ -4901,13 +4908,24 @@ const headed = (r, id = 'C1') => { if (r.headSha) lastHead[id] = r.headSha; retu
 const passHook = (over = {}, id = 'C1') => (p, o) => {
   if (o.label === `review:${id}#1`) return reviewOf([minorOf(), f('minor', 'unmarked nit', { file: 'src/b.js' }), f('minor', 'design nit', { file: 'src/c.js', fileIssue: true, ...BAR })])
   if (o.label === `minorfix:${id}`) return { changed: true, headSha: 'fixsha', fixed: [1], summary: 'renamed', ...over.fix }
-  if (o.label === `minorreview:${id}`) return { ...reviewOf(over.findings || [], over.invariants ? { invariants: over.invariants } : {}), unconfirmed: over.unconfirmed || [] }
+  if (o.label === `minorreview:${id}`) return { ...reviewOf(over.findings || [], over.invariants ? { invariants: over.invariants } : {}), unconfirmed: over.unconfirmed || [], ...(over.reviewHead ? { headSha: over.reviewHead } : {}) }
   if (o.label === `test:${id}#minor1`) return headed({ pass: over.testPass !== false, headSha: 'sha-minor', checks: [{ name: 'lint', pass: over.testPass !== false }] }, id)
   if (o.label.startsWith(`minorrevert:${id}`) && over.revert) return headed(over.revert, id)
   if (o.label.startsWith(`minorrevert:${id}`)) return headed({ reverted: true, headSha: 'sha-revert', summary: 'reverted' }, id)
   return over.extra ? over.extra(p, o) : undefined
 }
 const labelsOf = re => calls.filter(c => re.test(c.label)).map(c => c.label)
+await check('a minor check whose review read another head than its test stops the PR for a person and reverts nothing', async () => {
+  const x = await hooked(only1('C1'), passHook({ reviewHead: 'sha-stale' }))
+  assert.equal(x.C1.ready, false)
+  assert.match(x.C1.reason, /^needs human: minor pass: head moved: the checks ran on sha-minor and the review on sha-stale/)
+  assert.deepEqual(labelsOf(/^minorrevert:/), [], 'which head the commits are on is not known')
+  assert.deepEqual(labelsOf(/^(docs|open):/), [])
+})
+await check('a minor check whose review read a prefix of its test head goes on', async () => {
+  const x = await hooked(only1('C1'), passHook({ reviewHead: 'sha-mi' }))
+  assert.equal(x.C1.ready, true, x.C1.reason)
+})
 await check('minor pass: a minor in a PR file runs one fixer, a check of its diff, and lands at the checked head', async () => {
   const x = await hooked(only1('C1'), passHook())
   assert.ok(calls.some(c => c.label === 'minorfix:C1') && calls.some(c => c.label === 'minorreview:C1') && calls.some(c => c.label === 'test:C1#minor1'))
