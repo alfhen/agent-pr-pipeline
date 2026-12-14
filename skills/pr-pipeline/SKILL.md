@@ -197,8 +197,8 @@ Each step runs as one agent definition from the plugin. Its body holds the role'
 | `impl` | `implementer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
 | `test` | `tester` | haiku | low | Bash, Read, Glob, Grep, Skill |
 | `verify` | `verifier` | sonnet | medium | Bash, Read, Glob, Grep, Skill |
-| `review` | `reviewer` | opus (sonnet for docs and plan PRs) | medium (high for docs and plan PRs) | Bash, Read, Glob, Grep, Skill |
-| `minorReview` | `reviewer` | sonnet | high | Bash, Read, Glob, Grep, Skill |
+| `review` | `reviewer` | opus (sonnet for docs and plan PRs) | medium (high for docs and plan PRs) | Bash, Read, Glob, Grep, Skill; own worktree, where it checks out the head with no clone, and fetches only a branch the repo lacks |
+| `minorReview` | `reviewer` | sonnet | high | Bash, Read, Glob, Grep, Skill; own worktree, where it checks out the head with no clone, and fetches only a branch the repo lacks |
 | `arch` | `arch-reviewer` | opus | high | Bash, Read, Glob, Grep, Skill |
 | `product` | `product-reviewer` | opus | high | Bash, Read, Glob, Grep, Skill |
 | `fix` | `fixer` | sonnet | medium | Bash, Read, Edit, Write, Glob, Grep, Skill and Context7 (`mcp__context7__*`); own worktree |
@@ -219,7 +219,7 @@ Each step runs as one agent definition from the plugin. Its body holds the role'
 
 The quick-brief `put` runs under the `brief` step, not `io`; override `brief` to change it.
 
-Summary: writers get their own worktree, the file and shell tools, Skill and Context7, and no other MCP tool; checkers get read and shell tools only.
+Summary: writers get their own worktree, the file and shell tools, Skill and Context7, and no other MCP tool; checkers get read and shell tools only, and the reviewer also gets its own worktree, where it checks out the head with no clone, and fetches only a branch the repo lacks.
 
 Every `pipeline-io` command runs through `scripts/io.sh`, which prints `pipeline-io: begin` and `pipeline-io: exit <n>` around the script's output. The workflow reads the exit code from that last line and never from the agent's words; a missing line counts as a failed call. Output over 25000 bytes goes to a new file in the wave's temp folder (the `PIPELINE_IO_TMP` value that the workflow sets), and the answer names the file instead of holding the text, because the Bash tool does not return more than 30000 characters inline. No step reads such a file: a step that needs the output stops when it is too large.
 
@@ -348,6 +348,7 @@ Canary run. In the plugin's own repo, after a release and before any product rep
 | `needs human: review after evals` | The reviewer reported a blocker or major without a usable eval, twice. It is also the stop when a reviewer finding is still open at the round cap, and that finding may already have an eval. Read `lastFindings`, then rerun the PR with `resume`, or fix the finding by hand. |
 | `needs human: <names> findings open at the round cap` | The PR has evals, every check and eval passed in the last round, and architecture, QA, invariant, extra check or break check findings are still open. The reason lists each of those five that has an open finding, separated by commas. A person decides. |
 | `head moved: the checks ran on <sha> and then on <sha>` or `head unknown: ...` | A check failed, the fixer pushed nothing, and the rerun ran on another head, or one of the two check calls reported no head. The rerun cannot show that the failure was flaky. Find who pushed to the branch, or why the head is missing, then rerun the PR with `skipImpl: true`. |
+| `head moved: the checks ran on <sha> and the review on <sha>, ...` or `head unknown: the review reported no head, ...`, alone or after `needs human: minor pass: ` or `bot answer check: ` | The reviewer reads the head from its worktree's repo, and a push made elsewhere left that repo behind the tester's fresh clone, so the round tested one head and reviewed another; or the reviewer named no head, so it cannot show which it read. Nothing it passed counts, and a minor pass is not reverted, since which head its commits are on is not known. Find who pushed to the branch, then rerun the PR with `skipImpl: true`. |
 | `checks failed twice: <names>` | A check failed, the fixer pushed nothing, and the same checks failed again on the same head. The fix would not change them. Read the failing checks in `history`, then fix them by hand or rethink the entry. The stop is for a check that fails twice on the branch. Fix or remove a flaky check in the code, or rerun the PR with `skipImpl: true`. `knownFlakes` is read only by `land-wave.sh`, for CI at land. |
 | `unknown step "..."` or `must be a list of skill names` | Fix `skills` in the arguments: use the step names above, and a list of names even for one skill. |
 | `evals refused: <rule>`, `evals check: <notes>` or `evals writer failed` | The list broke a rule, the reviewers found a gap after `evalsRounds` attempts, or the writer returned nothing. The result holds the last list of the writer under `evals`, or in `lastFindings` when the PR had a record: for a PR whose branch is built, resume it. For a PR whose branch is not built (an evals stop of a first build comes before the implementer), start the PR again as a new item with the returned list, and its `noErrorPath`, `noReference` and `algorithm`, in `prs[].evals`, with no `resume` and no `skipImpl`. Or fix the plan entry's Evals table, then rerun the PR. |

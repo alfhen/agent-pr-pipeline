@@ -17,7 +17,7 @@ async function capture(pr, review, extra = {}) {
     if (o.label.startsWith('preflight')) return { ok: true, exists: true, goals: 1, nonGoals: 1, missing: [] }
     if (o.label.startsWith('evalsarch')) return { verdict: 'ok', notes: '' }
     if (o.label.startsWith('implement')) return { pushed: true, branch: 'b', summary: 's', acceptanceTestPassed: true }
-    if (o.label.startsWith('review:')) return { summary: 's', findings: review(o.label) }
+    if (o.label.startsWith('review:')) return { summary: 's', headSha: 'sha', findings: review(o.label) }
     if (o.label.startsWith('verify')) return { pass: true, headSha: 'sha', checks: [{ name: 'lint', pass: true }], evals: [...prompt.matchAll(/^Eval (\S+) \[/gm)].map(m => ({ id: m[1], result: 'pass', breakCheck: 'fails-without-change' })) }
     if (o.label.startsWith('test:')) return { pass: true, headSha: 'sha', checks: [{ name: 'lint', pass: true }] }
     if (o.label.startsWith('arch:')) return { verdict: 'fits', summary: 's', newConcepts: [] }

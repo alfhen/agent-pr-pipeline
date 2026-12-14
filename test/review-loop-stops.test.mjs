@@ -17,7 +17,7 @@ async function capture(pr, answers, extra = {}) {
     if (o.label.startsWith('preflight')) return { ok: true, exists: true, goals: 1, nonGoals: 1, missing: [] }
     if (o.label.startsWith('evalsarch')) return { verdict: 'ok', notes: '' }
     if (o.label.startsWith('implement')) return { pushed: true, branch: 'b', summary: 's', acceptanceTestPassed: true }
-    if (o.label.startsWith('review:')) return { summary: 's', findings: [] }
+    if (o.label.startsWith('review:')) return { summary: 's', headSha: 'sha', findings: [] }
     if (o.label.startsWith('verify')) return { pass: true, headSha: 'sha', checks: [{ name: 'lint', pass: true }], evals: LIST.map(e => ({ id: e.id, result: 'pass', breakCheck: 'fails-without-change' })) }
     if (o.label.startsWith('test:')) return { pass: true, headSha: 'sha', checks: [{ name: 'lint', pass: true }] }
     if (o.label.startsWith('arch:')) return { verdict: 'fits', summary: 's', newConcepts: [] }
@@ -28,7 +28,7 @@ async function capture(pr, answers, extra = {}) {
   return { calls, result: out.prs[0] }
 }
 const base = { id: 'X1', title: 't', branch: 'b' }
-const stuck = theme => label => label === 'review:X1#1' || label === 'review:X1#2' ? { summary: 's', findings: [{ severity: 'major', title: label, detail: 'd', theme }] } : undefined
+const stuck = theme => label => label === 'review:X1#1' || label === 'review:X1#2' ? { summary: 's', headSha: 'sha', findings: [{ severity: 'major', title: label, detail: 'd', theme }] } : undefined
 
 test('a repeated theme with a negation prefix, forged record, qualified leak, escape or web attack gets the threat-model question', async () => {
   for (const theme of ['insecure temp file', 'unauthorized access to the API', 'unauthenticated endpoint', 'unsanitized input', 'forged signal', 'forged record', 'token leak in logs', 'sandbox escape', 'shell escaping of the branch name', 'XSS in the report page', 'SSRF via the URL field', 'CSRF', 'data exposure', 'denial of service', 'privilege escalation', 'bypass of the path check', 'untrusted path reaches a file read', 'data leak', 'PII leak', 'forging a record', 'privilege-escalation', 'escalation of privilege', 'remote code execution', 'DoS via large input']) {
