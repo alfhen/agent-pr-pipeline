@@ -140,7 +140,7 @@ def unquote:
   (capture("\\A(?<pre>[\\s\\S]*?)(?<q>(?:\\A|\\n)> \\[!CAUTION\\](?:\\n>[^\\n]*)*)(?<post>[\\s\\S]*)\\z") // null) as $c
   | if $c == null then . else $c.pre + ($c.q | gsub("(?<nl>\\A|\\n)> ?"; .nl)) + $c.post end;
 # The count of a body that is the frame and nothing else, or null. Each part of the frame can be absent. The text inside the fence
-# of the prompt block is not read, except for a body with no count line: ruleA reads that fence through preMerge, so a review that
+# of the prompt block is not read in the old layout, except for a body with no count line: ruleA reads that fence through preMerge, so a review that
 # holds only failed pre-merge checks can clear. A body with a nitpick block and no count line has the nitpick block read as well.
 def parseBody:
   unquote as $u
@@ -215,6 +215,7 @@ def fenceChecks:
       | {names: [$ls[$is[0] + 1:$end][] | capture("\\A- (?<n>[A-Za-z][A-Za-z -]* check):\\z").n], dup: ($is | length) > 1} end;
 # The first problem of a body in the new layout that is not one of the generic tests of ruleA, or empty. A failed pre-merge check, in the
 # body block or in the fence, is never read without the listing of the review, and the body block must repeat the fence items.
+# The marker count against N is checked in ruleA, next to the other generic tests, because only that list is not limited to the first problem.
 def newLayoutProblem($id; $inlineN):
   . as $p
   | (if $p.fence == null then null else $p.fence | fenceChecks end) as $fc
