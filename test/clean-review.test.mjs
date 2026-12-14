@@ -1001,6 +1001,7 @@ test('the pipeline-reviews parse is only in review-request.jq, and the wait and 
 const nl975 = () => fixture('nl-pr975-6323728603.json')
 const nl976 = () => fixture('nl-pr976-6324173896.json')
 const nl977 = () => fixture('nl-pr977-6327239494.json')
+const nl974 = () => fixture('nl-pr974-6321561610.json')
 const nl977b = () => fixture('nl-pr977-6328015290.json')
 const NL_REPLY_976 = 'Fixed in 493238a. `release.sh` now refuses a trusted merge-cleared comment that does not match the record format, with or without `--hand-merged`. The hand-merge path runs only when there is no trusted record (`null`). A new test in `test/release.test.mjs` covers both cases and fails on the old code. A separate review checked the commit.\n\n_🤖 Addressed by [Claude Code](https://claude.com/claude-code)_\n'
 const NL_REPLY_977 = 'Fixed in 2a451717d75aa882a26be6c9668645d3e4abab81. `--base` now sets a flag, so an empty value is a supplied base that is not a full sha: both forms end with exit code 1 before the clone. Omitting `--base` still uses `origin/HEAD`. The base refusal test in `test/land-commits.test.mjs` has an empty case, which fails on the old script.\n\n_🤖 Addressed by [Claude Code](https://claude.com/claude-code)_\n'
@@ -1169,4 +1170,15 @@ test('NL-14 an outside-diff item ranked Major, or a count that differs from its 
   exact(xa, nlWhy('6323728603', 'has an item above Minor or with no rank')); assert.ok(xa.why.includes('above Minor'))
   const b = nlBody(nl8(), (x) => x.replace('### Outside the diff (2)', '### Outside the diff (3)'))
   exact(run(b), nlWhy('6323728603', 'has an outside-diff block whose number of items differs from its summary'))
+})
+
+test('NL-R1-1 the real review 6321561610 (count line 2, two markers, two Minor inline comments) clears when the user answered both, and refuses a marker count that differs from N', () => {
+  const two = () => { const fx = nl974(); fx.comments.forEach((c) => nlReply(fx, c.id, NL_NOTE + 'Not a defect: ' + c.id)); return fx }
+  const fx0 = two()
+  assert.deepEqual(fx0.comments.filter((c) => c.in_reply_to_id === null).map((c) => c.id), [4905651275, 4905651278])
+  assert.equal(fx0.reviews[0].body.match(/<!-- actionable-inline:[0-9a-f]{64} -->/g).length, 2)
+  merged(run(fx0))
+  const marker = /\n<!-- actionable-inline:[0-9a-f]{64} -->(?=\n<!-- actionable-inline)/
+  exact(run(nlBody(two(), (b) => b.replace(marker, ''))), NL_OUTSIDE('6321561610'))
+  exact(run(nlBody(two(), (b) => b.replace('\n---\n', '\n<!-- actionable-inline:' + 'a'.repeat(64) + ' -->\n---\n'))), NL_OUTSIDE('6321561610'))
 })

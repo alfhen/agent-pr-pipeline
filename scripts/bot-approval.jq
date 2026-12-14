@@ -101,7 +101,7 @@ def topRe: "\\A\\s*(?:\\*\\*Actionable comments posted: (?<n>[0-9]+)\\*\\*\\s*)?
 def badgeRe($named): "<picture>(?:<source media=\"[^\"]*\" srcset=\"https://[^\"\\s>]+\" />\\s*)*<img width=\"[0-9]+\" height=\"[0-9]+\" alt=\""
   + (if $named then "(?<a>[A-Za-z]+)" else "[A-Za-z]+" end) + "\" src=\"https://[^\"\\s>]+\" /></picture>";
 def clBadgeRe($named): "<sub>" + badgeRe($named) + "</sub> " + (if $named then "(?<k>[0-9]+)" else "[0-9]+" end);
-def clRe: "\\*\\*(?<n>[0-9]+) actionable comments? inline\\*\\* · (?<cl>" + clBadgeRe(false) + "(?:(?: · | )" + clBadgeRe(false) + ")*)\\s*<!-- actionable-inline:[0-9a-f]{64} -->\\s*";
+def clRe: "\\*\\*(?<n>[0-9]+) actionable comments? inline\\*\\* · (?<cl>" + clBadgeRe(false) + "(?:(?: · | )" + clBadgeRe(false) + ")*)(?<mk>(?:\\s*<!-- actionable-inline:[0-9a-f]{64} -->)+)\\s*";
 def outNewHead($named): "<details>\\s*<summary>\\s*<sub>" + badgeRe($named) + "</sub>\\s*<strong>" + (if $named then "(?<t>[^<\\n]+?)" else "[^<\\n]+?" end)
   + "</strong></summary>\\s*<div><code>" + (if $named then "(?<p>[^<\\n]+?)" else "[^<\\n]+?" end) + "</code>, lines? <code>[0-9]+(?:-[0-9]+)?</code>(?: · <strong>[^<\\n]+</strong>)*</div>\\s*";
 def outNewItem: outNewHead(false) + "<div>(?:(?!</div>|<!-- )[\\s\\S])*</div>\\s*"
@@ -156,6 +156,7 @@ def parseBody:
       | if $w == null or (($u | test("\\S")) | not) or ($w.items != null and ([$w.items | scan("\\* `")] | length) != ($w.fc | tonumber))
           or ($w.nitems != null and ([$w.nitems | scan("\\* ")] | length) != ($w.nc | tonumber)) then null
         else {nl: true, n: (if $w.n == null then null else $w.n | tonumber end), nit: null, add: null,
+          marks: (if $w.mk == null then null else [$w.mk | scan("<!-- actionable-inline:")] | length end),
           badges: (if $w.cl == null then null else [$w.cl | capture("<sub>" + badgeRe(true) + "</sub> (?<k>[0-9]+)"; "g") | {a, k: (.k | tonumber)}] end),
           out: (if $w.oc == null then null else outNewParse($w.out; $w.oc | tonumber) end),
           pm: (if $w.pn == null then null else {n: ($w.pn | tonumber), names: [$w.pi | scan("- `([A-Za-z][A-Za-z -]* check)`") | .[0]]} end),
@@ -253,6 +254,7 @@ def ruleA($rv):
         else empty end),
       (if $p != null and $p.n == null and $p.nit != null and ($inline | length) > 0 then "review " + $id + " has a nitpick block and an inline comment, which rule A does not read together" else empty end),
       (if $p != null and $p.n != null and $p.n != ($inline | length) then "review " + $id + " says " + ($p.n | tostring) + " inline comments and has " + ($inline | length | tostring) else empty end),
+      (if $p != null and $p.marks != null and $p.marks != $p.n then "review " + $id + " has text outside the frame of a review, which rule A does not read" else empty end),
       (if ($nonEmpty | not) and ($inline | length) > 0 then "review " + $id + " has an empty body and a top-level inline comment" else empty end),
       (if any($inline[]; (.body // "" | rankOf) as $w | ($w == null or ($w | isRankMinor | not))) then "review " + $id + " has an inline comment above Minor or with no rank" else empty end),
       (if any($inline[] | . as $t | select(any($comments[]; .in_reply_to_id == $t.id and $user != null and .user.login == $user and (.body // "" | answerLine)) | not); true)
