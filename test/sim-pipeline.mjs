@@ -2339,6 +2339,23 @@ await check('the wait prompt names wait-bots.sh from pluginRoot and a 600000 ms 
   assert.match(wait.prompt, /wait-bots\.sh o\/r \d+ 9`/)
   assert.match(wait.prompt, /do not sleep between calls/)
 })
+await check('with no botLogins the wait and status commands are as they were, and with them both carry BOT_LOGINS', async () => {
+  await landRun({}, only('C1'))
+  const plain = calls.find(c => c.label === 'botwait:C1').prompt
+  assert.ok(plain.includes('`bash /plug/scripts/wait-bots.sh o/r ') && plain.includes('`bash /plug/scripts/bot-status.sh o/r '), plain)
+  assert.doesNotMatch(plain, /BOT_LOGINS/)
+  await landRun({}, only('C1'), { botLogins: ['shop-review[bot]', 'lint-bot'] })
+  const named = calls.find(c => c.label === 'botwait:C1').prompt
+  assert.ok(named.includes("`BOT_LOGINS='shop-review[bot],lint-bot' bash /plug/scripts/wait-bots.sh o/r "), named)
+  assert.ok(named.includes("`BOT_LOGINS='shop-review[bot],lint-bot' bash /plug/scripts/bot-status.sh o/r "), named)
+  const io = calls.filter(c => c.label.startsWith('io:C1#'))
+  assert.ok(io.length && io.every(c => !c.prompt.includes('BOT_LOGINS')), 'a pipeline-io command keeps the one form a host checks')
+})
+await check('botLogins that are not a list of plain bot logins refuse the wave', async () => {
+  for (const botLogins of [[], 'shop-review[bot]', ["x'; rm -rf ~; '"], ['a b'], [7]]) {
+    await assert.rejects(run({ ...base, botLogins }, agent, parallel, log), /botLogins must be a list of review bot logins/, JSON.stringify(botLogins))
+  }
+})
 await check('a blocked opener stops the PR with needs human: permission and the commands', async () => {
   const x = await landRun({ blocked: ['C1'] }, only('C1', 'C2'))
   assert.equal(x.C1.ready, false)
