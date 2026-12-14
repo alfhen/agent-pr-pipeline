@@ -598,3 +598,146 @@ test('release: a different rule in ci-state.jq changes what release.sh reports',
   assert.match(dry(s, copy), /MISSING: main is not green at aaaaaaa: stub-check/)
   assert.match(dry(setup()), /ok: main is green at aaaaaaa/)
 })
+
+const mergedBy = (login, type = 'User') => ({ number: 0, merged_at: '2026-01-01T00:00:00Z', merged_by: { login, type } })
+const putPull = (s, n, v = mergedBy('bot')) => put(s.fx, `${P}__pulls__${n}.json`, { ...v, number: n })
+const two = (over = {}) => setup({ commits: [C1, C2], prs: { [C1]: pr(5, C1, H1), [C2]: pr(6, C2, H2) }, comments: { 5: [{ user: { login: 'bot' }, body: cleared('auto', H1) }], 6: [] }, ...over })
+const pullReads = (r, n) => r.log.filter((l) => new RegExp(`^GET /repos/o/r/pulls/${n}(\\?|$)`).test(l))
+const HAND6 = /ok: #6 merged by hand, named by the maintainer/
+
+test('release: --hand-merged accepts a PR with no record that the GET /user login merged as a User', () => {
+  const s = two(); putPull(s, 5); putPull(s, 6)
+  const r = release(s, '--hand-merged', '6')
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, HAND6)
+  assert.match(r.out, /ok: all 2 commits since v0\.2\.0 came from PRs with a merge-cleared record or named as merged by hand \(1 by hand\)/)
+  assert.doesNotMatch(r.out, /record$/m)
+  assert.equal(pullReads(r, 6).length, 1)
+  assert.equal(writes(r).length, 1)
+  assert.match(writes(r)[0], new RegExp(`^POST /repos/o/r/releases .*target_commitish=${HEAD}`))
+  const s2 = setup(); putPull(s2, 5)
+  assert.equal(release(s2, '--hand-merged', '5').code, 0)
+})
+
+test('release: with no option a PR with no record refuses and the line says the maintainer must name it', () => {
+  const s = two(); putPull(s, 6)
+  assert.deepEqual(JSON.parse(readFileSync(join(s.fx, `${P}__issues__6__comments.json`), 'utf8')), [])
+  const r = release(s)
+  refused(r, /MISSING: since v0\.2\.0: #6 has no merge-cleared comment by bot/)
+  const lines = r.out.split('\n'); const lastMiss = lines.map((l) => l.startsWith('MISSING')).lastIndexOf(true)
+  const after = lines.slice(lastMiss + 1).filter((l) => /#6\b/.test(l) && /maintainer/.test(l))
+  assert.equal(after.length, 1, r.out)
+  assert.doesNotMatch(r.out, /ok: #6 merged by hand/)
+  assert.equal(r.log.some((l) => /^GET \/repos\/o\/r\/pulls\/\d+/.test(l)), false)
+})
+
+test('release: a named PR with a record for another head is refused', () => {
+  const s = setup({ comments: { 5: [{ user: { login: 'bot' }, body: cleared('person', H2) }] } }); putPull(s, 5)
+  assert.match(readFileSync(join(s.fx, `${P}__issues__5__comments.json`), 'utf8'), new RegExp(H2))
+  const r = release(s, '--hand-merged', '5')
+  refused(r, /#5: the merge-cleared comment is for fffffff, the merged head is eeeeeee/)
+  assert.doesNotMatch(r.out, /ok: #5 merged by hand/)
+  const s2 = setup({ comments: { 5: [] } }); putPull(s2, 5)
+  const r2 = release(s2, '--hand-merged', '5')
+  assert.equal(r2.code, 0, r2.out)
+  assert.match(r2.out, /ok: #5 merged by hand, named by the maintainer/)
+})
+
+test('release: a named PR whose trusted merge-cleared comment cannot be read is refused', () => {
+  const s = setup({ comments: { 5: [{ user: { login: 'bot' }, body: '<!-- pipeline:merge-cleared person not-a-sha -->' }] } }); putPull(s, 5)
+  assert.match(readFileSync(join(s.fx, `${P}__issues__5__comments.json`), 'utf8'), /not-a-sha/)
+  for (const args of [['--hand-merged', '5'], []]) {
+    const r = release(s, ...args)
+    refused(r, /MISSING: since v0\.2\.0: #5 has a merge-cleared comment by bot that the script cannot read/)
+    assert.doesNotMatch(r.out, /ok: #5 merged by hand/)
+    assert.equal(pullReads(r, 5).length, 0)
+  }
+})
+
+test('release: a named PR that another login merged is refused', () => {
+  const s = two(); putPull(s, 5); putPull(s, 6, mergedBy('mallory'))
+  assert.match(readFileSync(join(s.fx, `${P}__pulls__6.json`), 'utf8'), /mallory/)
+  assert.match(readFileSync(join(s.fx, 'user.json'), 'utf8'), /bot/)
+  const r = release(s, '--hand-merged', '6')
+  refused(r, /MISSING: since v0\.2\.0: #6 has no merge-cleared comment by bot/)
+  assert.doesNotMatch(r.out, /ok: #6 merged by hand/)
+})
+
+test('release: a named PR that a Bot account with the same login merged is refused', () => {
+  const s = two(); putPull(s, 5); putPull(s, 6, mergedBy('bot', 'Bot'))
+  assert.match(readFileSync(join(s.fx, `${P}__pulls__6.json`), 'utf8'), /"type":"Bot"/)
+  const r = release(s, '--hand-merged', '6')
+  refused(r, /MISSING: since v0\.2\.0: #6 /)
+  assert.doesNotMatch(r.out, /ok: #6 merged by hand/)
+})
+
+test('release: a bad --hand-merged list is a usage error before any call, and a PR outside the range is refused', () => {
+  for (const list of ['', '12,x']) {
+    const r = release(setup(), '--hand-merged', list)
+    assert.equal(r.code, 2, r.out)
+    assert.match(r.out, /^usage: release\.sh.*--hand-merged/m)
+    assert.deepEqual(r.log, [])
+  }
+  const s = setup(); putPull(s, 4); putPull(s, 5)
+  assert.deepEqual(JSON.parse(readFileSync(join(s.fx, `${P}__compare__${TAG}...${HEAD}.json`), 'utf8')).commits.map((c) => c.sha), [C1])
+  assert.deepEqual(JSON.parse(readFileSync(join(s.fx, `${P}__commits__${C1}__pulls.json`), 'utf8')).map((p) => p.number), [5])
+  const r = release(s, '--hand-merged', '4')
+  refused(r, /MISSING: since v0\.2\.0: #4 is not a PR in the range, so --hand-merged does not apply/)
+  assert.equal(release(s, '--hand-merged', '5').code, 0)
+})
+
+test('release: a failed read of a named PR stops with no release', () => {
+  const s = two(); putPull(s, 5); putPull(s, 6)
+  put(s.fx, `${P}__pulls__6.GET.error`, 'fake-gh: server error (HTTP 500)')
+  assert.ok(existsSync(join(s.fx, `${P}__pulls__6.GET.error`)))
+  const r = release(s, '--hand-merged', '6')
+  assert.equal(r.code, 1, r.out)
+  assert.match(r.out, /^release\.sh: cannot go on:/m)
+  assert.doesNotMatch(r.out, HAND6)
+  assert.deepEqual(writes(r), [])
+})
+
+test('release: the other checks still refuse when a number is given', () => {
+  const cases = [
+    [{ conclusion: 'failure' }, `${P}__commits__${HEAD}__check-runs.json`, '"failure"', /MISSING: main is not green at aaaaaaa: ci/],
+    [{ settings: { gates: [], autoRelease: false } }, `${P}__contents__.github__pipeline.json.json`, '"autoRelease":false', /MISSING: autoRelease is not true/],
+    [{ manifest: { version: '0.2.9' } }, `${P}__contents__.claude-plugin__plugin.json.json`, '0.2.9', /MISSING: \.claude-plugin\/plugin\.json has version '0\.2\.9', not 0\.3\.0/],
+  ]
+  for (const [over, file, needle, re] of cases) {
+    const s = two(over); putPull(s, 5); putPull(s, 6)
+    assert.ok(readFileSync(join(s.fx, file), 'utf8').includes(needle))
+    const r = release(s, '--hand-merged', '6')
+    refused(r, re)
+    assert.match(r.out, /ok: #6 merged by hand/)
+  }
+})
+
+test('release: a number for one PR does not clear another PR with no record, and a list clears both', () => {
+  const s = two({ comments: { 5: [], 6: [] } }); putPull(s, 5); putPull(s, 6)
+  for (const n of [5, 6]) assert.deepEqual(JSON.parse(readFileSync(join(s.fx, `${P}__issues__${n}__comments.json`), 'utf8')), [])
+  const r = release(s, '--hand-merged', '6')
+  refused(r, /MISSING: since v0\.2\.0: #5 has no merge-cleared comment by bot/)
+  assert.match(r.out, /ok: #6 merged by hand/)
+  assert.doesNotMatch(r.out, /ok: #5 merged by hand/)
+  const r2 = release(s, '--hand-merged', '5,6')
+  assert.equal(r2.code, 0, r2.out)
+  assert.equal(writes(r2).filter((l) => /^POST \/repos\/o\/r\/releases /.test(l)).length, 1)
+})
+
+test('release: a named PR with two trusted records is refused', () => {
+  const both = { user: { login: 'bot' }, body: cleared('auto', H1) }
+  const s = setup({ comments: { 5: [both, both] } }); putPull(s, 5)
+  const c = JSON.parse(readFileSync(join(s.fx, `${P}__issues__5__comments.json`), 'utf8'))
+  assert.equal(c.filter((x) => x.body.includes('merge-cleared')).length, 2)
+  const r = release(s, '--hand-merged', '5')
+  refused(r, /#5 has two merge-cleared comments/)
+  assert.doesNotMatch(r.out, /ok: #5 merged by hand/)
+  const s2 = setup({ comments: { 5: [both] } }); putPull(s2, 5)
+  assert.equal(release(s2, '--hand-merged', '5').code, 0)
+})
+
+test('release: a run with no option reads no single PR', () => {
+  const r = release(setup())
+  assert.equal(r.code, 0, r.out)
+  assert.equal(r.log.some((l) => /^GET \/repos\/o\/r\/pulls\/\d+/.test(l)), false)
+})
