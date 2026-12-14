@@ -70,6 +70,7 @@ const build = () => {
     put(t, `repos__o__r__pulls@state=open&head=${owner}:${name}`, o.open ?? [])
     put(t, `repos__o__r__pulls@state=closed&head=${owner}:${name}`, o.closed ?? [])
   }
+  // o.addOnly stages only the case's own files, so a checked-out file that the attributes would re-encode keeps its stored blob.
   // A worktree under .claude/worktrees with one commit, pushed with an upstream, with every file and folder aged.
   t.wt = (name, o = {}) => {
     const path = join(t.repo, '.claude/worktrees', name)
@@ -77,7 +78,7 @@ const build = () => {
     if (branch) must(t.repo, 'worktree', 'add', '-q', '-b', branch, path, o.from ?? 'main')
     else must(t.repo, 'worktree', 'add', '-q', '--detach', path, o.from ?? 'main')
     if (o.commit !== false) {
-      writeFileSync(join(path, 'work'), 'work\n'); writeFileSync(join(path, `id-${name}`), `${name}\n`); must(path, 'add', '.'); must(path, 'commit', '-qm', `work ${name}`)
+      writeFileSync(join(path, 'work'), 'work\n'); writeFileSync(join(path, `id-${name}`), `${name}\n`); must(path, 'add', ...(o.addOnly ? ['work', `id-${name}`] : ['.'])); must(path, 'commit', '-qm', `work ${name}`)
       if (branch && o.push !== false) must(path, 'push', '-q', '-u', 'origin', branch)
     }
     const sha = must(path, 'rev-parse', 'HEAD')
@@ -1366,9 +1367,14 @@ test('a file with working-tree-encoding=CP932 whose text holds a yen sign keeps 
   // Adding y.txt again under the new attribute would re-encode its stored text, so only the attribute file is added.
   writeFileSync(join(t.repo, '.gitattributes'), 'y.txt working-tree-encoding=CP932\n')
   must(t.repo, 'add', '.gitattributes'); must(t.repo, 'commit', '-qm', 'attr'); must(t.repo, 'push', '-q', 'origin', 'main')
-  const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
+  const w = t.doneWt('wf_x-1', { addOnly: true }); ageAll(w.path, 8 * DAY)
   const f = join(w.path, 'y.txt')
-  assert.equal(must(w.path, 'hash-object', f), must(w.path, 'hash-object', '--no-filters', f))
+  const id = must(w.path, 'hash-object', f)
+  assert.equal(id, must(w.path, 'hash-object', '--no-filters', f))
+  // The stored blob is the yen text, and the attribute would hash the file to another id.
+  const stored = must(w.path, 'ls-files', '-s', 'y.txt').split(/\s+/)[1]
+  assert.equal(stored, must(t.repo, 'rev-parse', 'main:y.txt'))
+  assert.notEqual(stored, id)
   const r = sweep(t)
   keptAndThere(t, r, w, 'converted files')
 })
