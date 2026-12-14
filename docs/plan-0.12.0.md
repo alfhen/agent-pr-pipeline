@@ -5,7 +5,7 @@
 - Reviewed in five pipeline runs on 2026-12-12. The last run had one open finding, on the fixtures of three QA lines. It is fixed here, and no later run checked that fix. Nothing is built.
 - Built on release 0.11.1 (2e11ad6). Line numbers are from that base. Each Touches line names functions, sections and case titles, because line numbers move.
 - Written from a triage of the open issues against the code, the pipeline ledger (196 merged PRs) and the transcripts of 2,091 pipeline agents.
-- 2026-12-14: AC (#975) and RH (#976) are merged. LC (#977) and TF (#978) are built, reviewed and green, but the merge gate cannot clear them, because rule A cannot read CodeRabbit's new review layout (#979). Entry NL, in a new wave 1b, fixes that before wave 2.
+- 2026-12-14: wave 1 is merged. AC (#975) and RH (#976) landed through the land script. The merge gate could not clear LC (#977) and TF (#978), because rule A cannot read CodeRabbit's new review layout (#979), so the maintainer merged both by hand. Entry NL, in a new wave 1b, fixes the gate before wave 2.
 
 ## Summary in plain words
 
@@ -41,7 +41,7 @@ Cost is in weighted tokens: input 1, cache read 0.1, 5-minute cache write 1.25, 
 | 6 of 7 minor-pass revert agents had nothing to revert (0.58M). | #917 | A script can see that the head did not change. |
 | `pipeline-io` started 1,096 times (12.2M). | #428, #882 | Script steps that run one after another each start an agent. |
 | `release.sh` refused 0.11.1, because six PRs were merged by hand. | | The maintainer had to make the release outside the script. |
-| Since 2026-12-14 CodeRabbit writes its review body in a new layout. Rule A reads none of it, so no review on the head clears a PR. | #979 | #977 and #978 cannot land, and every later PR whose last review is in the new layout stops the same way. |
+| Since 2026-12-02 (first seen on #960) CodeRabbit writes its review body in a new layout. Rule A reads none of it, so no review on the head clears a PR. | #979 | #977 and #978 could not land, and every later PR whose last review is in the new layout stops the same way. |
 
 ## Decisions
 
@@ -57,7 +57,7 @@ Taken by the maintainer on 2026-12-12:
 Taken by the maintainer on 2026-12-14:
 
 - #979 gets its own entry, NL, in a wave of its own before wave 2. BA reads the same parser, so NL cannot share a wave with BA.
-- #977 is merged by hand, and the release names it with `--hand-merged`.
+- #977 and #978 are merged by hand, and the release names both with `--hand-merged 977,978`.
 
 Taken by the maintainer on 2026-12-04:
 
@@ -265,7 +265,7 @@ QA: nothing is deleted. Precondition: `AGENT_PR_PIPELINE_HOME` is a new folder. 
 
 **NL CodeRabbit's new review layout (#979).** Round cap 3. Touches: `scripts/bot-approval.jq` (`frameComment`, `topRe`, new parts for the count line, the body pre-merge block and the outside-diff section, `parseBody`, the count-line tests of `ruleA`, `preMerge`), `test/clean-review.test.mjs` (new cases), new fixtures in `test/fixtures/clean-review/` (the real bodies named below), `skills/pr-pipeline/SKILL.md` (the rule A sentences of the bot gate). Gated: `scripts/**`, `skills/**`.
 
-The new layout, seen on reviews from 2026-12-14: #975 review 6323728603, #976 reviews 6324173896 and 6324551396, #977 reviews 6327239494 and 6328015290. Its parts:
+The new layout, first seen on #960 on 2026-12-02, and on these reviews: #975 review 6323728603, #976 reviews 6324173896 and 6324551396, #977 reviews 6327239494 and 6328015290. Its parts:
 
 - A frame comment `<!-- actionable-findings-layout:v1 -->`, and a frame comment `<!-- actionable-inline:<64 hex> -->`.
 - A count line `**N actionable comment(s) inline** · <sub><picture>...</picture></sub> k`, with one badge and count for each rank. The `alt` of the badge `img` is the rank word. A body with no inline finding has no count line.
@@ -301,7 +301,7 @@ Invariants:
 | NL-10 | regression | Every old-layout fixture of `test/clean-review.test.mjs` and `test/bot-approval.test.mjs` gives the same result as before. | Both files. |
 
 Acceptance: `node --test test/clean-review.test.mjs test/bot-approval.test.mjs` and `node test/sim-pipeline.mjs` pass, and NL-1, NL-3, NL-6 and NL-8 fail on the old code.
-QA: read-only. For #975, #976, #977 and #978, run the branch's `scripts/bot-status.sh alfhen/agent-pr-pipeline <n>` and report `approvedBy`. Then a scratch script outside the checkout builds the input that `merge-pr.sh` builds, but for each of the five real reviews (6323728603, 6324173896, 6327239494, 6328015290 and, as an unchanged-output control, 6324551396) it makes that review the one bot review of its PR: it sets `commit_id` to the head, takes the review's own inline comments, and adds a trusted answer comment with the `pipeline-reviews` listing. Rule A reads only reviews on the head, so the real head is not enough: #975 and #976 are merged and their reviews are on older commits, and the head review of #978 has an empty body. The script runs the branch's `bot-approval.jq` with `--arg why 1` on each input, and the same with the default branch's file, and reports both lines. Expected: the default file gives a rule A line for 6323728603, 6324173896, 6327239494 and 6328015290, and the branch gives none for them. For 6324551396 and for the real heads of #975, #976 and #978, the output is the same on both. Then run both files on the real head of #977, as the second check. Write nothing to GitHub.
+QA: read-only. For #975, #976, #977 and #978, run the branch's `scripts/bot-status.sh alfhen/agent-pr-pipeline <n>` and report `approvedBy`. Then a scratch script outside the checkout builds the input that `merge-pr.sh` builds, from real data, for six real reviews: the new-layout reviews 6323728603 (#975), 6324173896 (#976), 6327239494 and 6328015290 (#977), and two controls in the old layout, 6120198386 (#954, the last old-layout review of this repo, 2026-11-30) and 6087704298 (#925). For each one it makes that review the one bot review of its PR and sets its `commit_id` to the head, because rule A reads only reviews on the head. It keeps the real body and the real inline comments of that review. The script adds only these inputs, and the QA report lists each one: (1) for each inline comment, one reply by the user, whose text is the user's real reply on GitHub with `Note, not filed: ` put before it, because a real reply such as `Fixed in <sha>` is not an answer line; (2) one trusted answer comment with the `pipeline-reviews` listing of the review, which holds one `Note, not filed: <path> <title>` line for each outside-diff item, with the path and title of that item (two lines for 6323728603); (3) nothing else, so a request comment and a check run are as on the real PR. The script runs the branch's `bot-approval.jq` with `--arg why 1` on each input, and the same with the default branch's file, and reports both lines. Expected: for the four new-layout reviews the default file gives a line that names rule A (text outside the frame), and the branch gives no line that names rule A. For both controls the two lines are the same. For the real heads of #975, #976 and #978, run both files without changes: the lines are the same. Then run both files on the real head of #977, as the second check. Write nothing to GitHub.
 
 ### Wave 2
 
