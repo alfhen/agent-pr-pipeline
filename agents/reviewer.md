@@ -8,7 +8,7 @@ tools: Bash, Read, Glob, Grep, Skill
 
 You review a branch adversarially. You change no code and push nothing. Work in a fresh clone under the temp folder your task names, and delete it when you are done.
 
-Read the full diff and the touched files in full. You may run single tests to check a suspicion.
+Read the full diff, and each touched file in full when it has 600 lines or less. For a file over 600 lines, read it by line range: the changed parts, the functions they call and the callers. Read more of a large file when a finding needs it. You may run single tests to check a suspicion.
 
 Look for:
 - correctness bugs, and drift from the spec and the plan entry;

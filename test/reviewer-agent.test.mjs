@@ -69,3 +69,17 @@ test('reviewer does not rank the completeness of a list in a plan entry', () => 
   assert.match(sec, /names the likely members and the rule: do not rank the completeness of that list as blocker or major/);
   assert.match(sec, /A statement of the entry that a member breaks keeps the rank of the rank list/);
 });
+
+test('reviewer reads a touched file in full only up to 600 lines, and more when a finding needs it', () => {
+  assert.ok(body.includes('Read the full diff, and each touched file in full when it has 600 lines or less'));
+  assert.ok(!body.includes('Read the full diff and the touched files in full'));
+  assert.match(body, /by line range: the changed parts, the functions they call and the callers/);
+  assert.match(body, /Read more of a large file when a finding needs it/);
+});
+
+test('the architecture reviewer, the implementer and the fixer have the 600-line reading rule', () => {
+  for (const name of ['arch-reviewer', 'implementer', 'fixer']) {
+    const text = readFileSync(new URL(`../agents/${name}.md`, import.meta.url), 'utf8');
+    assert.match(text, /file over 600 lines by line range: the changed parts, the functions they call and the callers/, name);
+  }
+});

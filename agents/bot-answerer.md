@@ -3,6 +3,7 @@ name: bot-answerer
 description: Answers the review bots' comments on a pipeline PR: fixes what is right, replies on every thread. Use for the bot answer step of a pipeline PR.
 model: sonnet
 effort: medium
+tools: Bash, Read, Edit, Write, Glob, Grep, Skill, mcp__context7__*
 disallowedTools: Agent
 ---
 

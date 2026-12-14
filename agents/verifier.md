@@ -4,6 +4,8 @@ description: Verifies a pipeline branch from a clean clone: runs the fast checks
 model: sonnet
 effort: medium
 tools: Bash, Read, Glob, Grep, Skill
+experimental:
+  cacheTtl: 1h
 omitClaudeMd: true
 ---
 
