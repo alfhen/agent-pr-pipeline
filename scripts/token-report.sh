@@ -5,7 +5,9 @@
 # it also prints input, cache write, cache read, output, agent count and average context per role, the top roles, and
 # the PRs that used more than TOKEN_REPORT_FLAG_MULTIPLE (default 2) times the median of the wave (needs 3 PRs).
 # The transcript total counts cache reads. Top roles, the per-PR figure and the PR flags use the weighted figure instead:
-# input 1, cache read 0.1, cache write 1.25, output 5, so a PR that only re-reads a big context is not the biggest one.
+# input 1, cache read 0.1, 5-minute cache write 1.25, 1-hour cache write 2, output 5, so a PR that only re-reads a big context is not the biggest one.
+# The 1-hour part of a write is cache_creation.ephemeral_1h_input_tokens; the rest of cache_creation_input_tokens counts as 5-minute
+# (never below 0, per message). A usage record with no cache_creation object counts all its writes as 5-minute.
 # A transcript line that is not valid JSON is skipped. A file that is empty, has such a line, or is skipped by the second read counts once as incomplete; the report then says it is incomplete and flags no PR.
 # A missing transcript folder prints the totals only. A message id that repeats in a transcript counts once.
 # A role is the agents/*.md basename that ends the agentType (the longest wins, so apl-v0-8-0-arch-reviewer is arch-reviewer);
@@ -73,6 +75,8 @@ while IFS= read -r f; do
             | if $id == "wave" or $id == "goals" then null else $id end),
        input: ([$u[] | .input_tokens // 0] | add // 0),
        cacheWrite: ([$u[] | .cache_creation_input_tokens // 0] | add // 0),
+       cacheWrite1h: ([$u[] | .cache_creation.ephemeral_1h_input_tokens? // 0] | add // 0),
+       cacheWrite5m: ([$u[] | ((.cache_creation_input_tokens // 0) - (.cache_creation.ephemeral_1h_input_tokens? // 0)) | if . < 0 then 0 else . end] | add // 0),
        cacheRead: ([$u[] | .cache_read_input_tokens // 0] | add // 0),
        output: ([$u[] | .output_tokens // 0] | add // 0),
        messages: ($u | length)}' >> "$rows" 2>/dev/null || { echo "token-report: skipped unreadable $f" >&2; fbad=1; }
@@ -83,16 +87,17 @@ if [ ! -s "$rows" ]; then echo "transcripts: no agent files in the folder, total
 
 report=$(jq -s -r --argjson mult "$mult" --argjson bad "$bad" '
   def tot: .input + .cacheWrite + .cacheRead + .output;
-  def wt: (.input + .cacheRead * 0.1 + .cacheWrite * 1.25 + .output * 5 | round);
+  def wt: (.input + .cacheRead * 0.1 + .cacheWrite5m * 1.25 + .cacheWrite1h * 2 + .output * 5 | round);
   (group_by(.role) | map({role: .[0].role, agents: length,
-     input: (map(.input) | add), cacheWrite: (map(.cacheWrite) | add), cacheRead: (map(.cacheRead) | add), output: (map(.output) | add),
+     input: (map(.input) | add), cacheWrite: (map(.cacheWrite) | add), cacheWrite1h: (map(.cacheWrite1h) | add), cacheWrite5m: (map(.cacheWrite5m) | add),
+     cacheRead: (map(.cacheRead) | add), output: (map(.output) | add),
      messages: (map(.messages) | add)})
    | map(. + {total: tot, weighted: wt, avgContext: (if .messages > 0 then ((.input + .cacheWrite + .cacheRead) / .messages | floor) else 0 end)})
    | sort_by(-.weighted)) as $roles
   | "transcripts: \(length) agents, \($roles | map(.total) | add) tokens (cache reads included)",
     "role | agents | input | cache write | cache read | output | avg context",
     ($roles[] | "\(.role) | \(.agents) | \(.input) | \(.cacheWrite) | \(.cacheRead) | \(.output) | \(.avgContext)"),
-    "weighted per role (input 1, cache read 0.1, cache write 1.25, output 5): \($roles | map("\(.role) \(.weighted)") | join(", "))",
+    "weighted per role (input 1, cache read 0.1, 5-minute cache write 1.25, 1-hour cache write 2, output 5): \($roles | map("\(.role) \(.weighted)") | join(", "))",
     "top roles (weighted): \($roles[:3] | map("\(.role) \(.weighted)") | join(", "))",
     (if $bad > 0 then "transcripts: incomplete, \($bad) file(s) were unreadable or skipped" else empty end),
     ( [.[] | select(.pr != null)] | group_by(.pr) | map({pr: .[0].pr, total: (map(wt) | add)}) | sort_by(.total) ) as $prs
@@ -110,9 +115,9 @@ if [ -n "$json" ]; then
   jq -s --slurpfile o "$out" --argjson bad "$bad" '
     def sums: {input: (map(.input) | add), cacheWrite: (map(.cacheWrite) | add), cacheRead: (map(.cacheRead) | add), output: (map(.output) | add)};
     def secs: sub("\\.[0-9]+"; "") | fromdateiso8601;
-    def figures: sums as $s | {byRole: (group_by(.role) | map({key: .[0].role, value: sums}) | from_entries),
+    def figures: sums as $s | (map(.cacheWrite1h) | add) as $w1 | (map(.cacheWrite5m) | add) as $w5 | {byRole: (group_by(.role) | map({key: .[0].role, value: sums}) | from_entries),
       raw: ($s.input + $s.cacheWrite + $s.cacheRead + $s.output), noCacheRead: ($s.input + $s.cacheWrite + $s.output),
-      weighted: ($s.input + $s.cacheRead * 0.1 + $s.cacheWrite * 1.25 + $s.output * 5 | round), agents: length,
+      weighted: ($s.input + $s.cacheRead * 0.1 + $w5 * 1.25 + $w1 * 2 + $s.output * 5 | round), agents: length,
       wallMinutes: ([.[].first | strings] as $f | [.[].last | strings] as $l | if ($f | length) == 0 or ($l | length) == 0 then null else ((($l | max | secs) - ($f | min | secs)) / 6 | round / 10) end)};
     {comparable: ($bad == 0), totals: ($o[0] | {totalTokens, agentCount}),
      prs: ([.[] | select(.pr != null)] | group_by(.pr) | map({id: .[0].pr} + figures + {minorPass: ([.[] | select(.minor)] | if length == 0 then {agents: 0, weighted: 0} else figures | {agents, weighted} end)})),

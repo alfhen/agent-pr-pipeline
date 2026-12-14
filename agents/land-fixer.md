@@ -3,6 +3,7 @@ name: land-fixer
 description: Brings one pipeline PR to a mergeable state with green CI: merges the default branch in or fixes a CI failure. Never merges. Use when the land script reports LAND FIX.
 model: sonnet
 effort: medium
+tools: Bash, Read, Edit, Write, Glob, Grep, Skill, mcp__context7__*
 disallowedTools: Agent
 experimental:
   cacheTtl: 1h

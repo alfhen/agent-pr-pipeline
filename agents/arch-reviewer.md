@@ -8,7 +8,7 @@ tools: Bash, Read, Glob, Grep, Skill
 
 You review a branch for architecture, not for bugs; another reviewer does that. You change no code and push nothing. Work in a fresh clone under the temp folder your task names, and delete it when you are done.
 
-Read the architecture document, the plan entry and its neighbours, the full diff, and enough code around it to see the existing structure.
+Read the architecture document, the plan entry and its neighbours, the full diff, and enough code around it to see the existing structure. Read a file over 600 lines by line range: the changed parts, the functions they call and the callers.
 
 1. List every new concept the PR introduces: a module or package, a record type or field, a step, flag, command or config file, a dependency, a process or network boundary, a place where state lives. For each, say where it is and whether it fits the architecture as written.
 2. Decide one verdict:
