@@ -2,25 +2,26 @@
 
 ## Status (2026-12-12)
 
-- Reviewed in five pipeline runs on 2026-12-12. The last run had one open finding, on the fixtures of three QA lines. It is fixed here, and no later run checked that fix. Nothing is built.
+- Reviewed in five pipeline runs on 2026-12-12. The last run had one open finding, on the fixtures of three QA lines. It is fixed here, and no later run checked that fix. Nothing was built then.
 - Built on release 0.11.1 (2e11ad6). Line numbers are from that base. Each Touches line names functions, sections and case titles, because line numbers move.
 - Written from a triage of the open issues against the code, the pipeline ledger (196 merged PRs) and the transcripts of 2,091 pipeline agents.
+- 2026-12-14: wave 1 is merged. AC (#975) and RH (#976) landed through the land script. The merge gate could not clear LC (#977), because rule A cannot read CodeRabbit's new review layout (#979), nor TF (#978), whose CodeRabbit run on the head was skipped. The maintainer merged both by hand. Entry NL, in a new wave 1b, fixes the gate before wave 2.
 
 ## Summary in plain words
 
-This release makes a merged PR cheaper and removes stops that were false. Eight PRs in three waves. It adds no role. Cloud stages 2 to 4, the deletion of the local runner and releases made by CI move to 0.13.0.
+This release makes a merged PR cheaper and removes stops that were false. Nine PRs in four waves. It adds no role. Cloud stages 2 to 4, the deletion of the local runner and releases made by CI move to 0.13.0.
 
 Readers: the maintainer and the agents that build the entries.
 
 ## Goals this release serves
 
 - Goal 4, cost: fewer tokens for each merged PR (AC, LC, BA, CR, IO).
-- Goal 3, the maintainer's attention: fewer false stops, and fewer PRs that need a person for no reason (LC, RH, TF, and VE for #914).
+- Goal 3, the maintainer's attention: fewer false stops, and fewer PRs that need a person for no reason (LC, RH, TF, NL, and VE for #914).
 - Goal 2, quality: a bot finding that was declined in words gets a second look (BA), and a break check says what it proved (VE).
 - Goal 5, speed matched to effort: a release PR and a later plan round get a smaller review (CR), and script reads share one agent (IO).
 - Goal 7, automatic improvement, waits: releases made by CI and the cloud stages move to 0.13.0. `--hand-merged` is a stopgap until CI makes the release.
 
-Goal 8 asks for a pipeline that is small enough to understand. The plan adds these things, and each one is named here: the kind `release`, the eval flag `stability`, the option `--hand-merged`, the batch form of `io.sh`, the review of declined bot findings, the result field `botFindings`, the no-push rule for minor-only bot reviews, the `plan conflict:` stop in the bot check, the required `findings` list of the bot answer, the lists `threadRanks`, `reviewIds` and `reviewItems` of `bot-status.sh`, the `--check` form of `land-commits.sh`, the stop `unknown kind`, the function `shaOf`, the round 2 reading rule for plan PRs and the reading rule for files over 600 lines. All eight entries are work on the pipeline itself. The maintainer chose that scope. The gain is that later PRs in every repo cost less. No entry touches a non-goal.
+Goal 8 asks for a pipeline that is small enough to understand. The plan adds these things, and each one is named here: the kind `release`, the eval flag `stability`, the option `--hand-merged`, the batch form of `io.sh`, the review of declined bot findings, the result field `botFindings`, the no-push rule for minor-only bot reviews, the `plan conflict:` stop in the bot check, the required `findings` list of the bot answer, the lists `threadRanks`, `reviewIds` and `reviewItems` of `bot-status.sh`, the `--check` form of `land-commits.sh`, the stop `unknown kind`, the function `shaOf`, the round 2 reading rule for plan PRs, the reading rule for files over 600 lines and the reading of CodeRabbit's new review layout in rule A. All nine entries are work on the pipeline itself. The maintainer chose that scope. The gain is that later PRs in every repo cost less. No entry touches a non-goal.
 
 ## Findings
 
@@ -40,17 +41,23 @@ Cost is in weighted tokens: input 1, cache read 0.1, 5-minute cache write 1.25, 
 | 6 of 7 minor-pass revert agents had nothing to revert (0.58M). | #917 | A script can see that the head did not change. |
 | `pipeline-io` started 1,096 times (12.2M). | #428, #882 | Script steps that run one after another each start an agent. |
 | `release.sh` refused 0.11.1, because six PRs were merged by hand. | | The maintainer had to make the release outside the script. |
+| Since 2026-12-02 (first seen on #960) CodeRabbit writes its review body in a new layout. Rule A reads none of it, so no review on the head clears a PR. | #979 | #977 and #978 could not land, and every later PR whose last review is in the new layout stops the same way. |
 
 ## Decisions
 
 Taken by the maintainer on 2026-12-12:
 
-- The scope is cost and reliability, in about eight PRs.
+- The scope is cost and reliability, in about eight PRs. NL (2026-12-14) makes it nine.
 - The five writers (implementer, fixer, bot-answerer, docs-writer, land-fixer) keep shell, file tools, skills and Context7, and lose every other MCP server. QA keeps all its tools.
 - `release.sh` accepts a PR that was merged by hand only when the maintainer names its number in the conversation.
 - A reviewer checks each bot finding that the answer agent fixed or declined and that the bot ranked major or higher. Smaller findings are listed in the result.
 - Agent answers are untrusted (threat model). Each entry checks the format of every agent value that reaches a command or a prompt in code the entry adds or changes. CR also covers the signed-off head of the minor pass. Older cases in other code are out of scope: they go into one issue for 0.13.0, which the main session files when this plan is merged, and they do not block an entry.
 - These issues move to 0.13.0: #78, #86, #141, #397, #596, #832 and #76.
+
+Taken by the maintainer on 2026-12-14:
+
+- #979 gets its own entry, NL, in a wave of its own before wave 2. BA reads the same parser, so NL cannot share a wave with BA.
+- #977 and #978 are merged by hand, and the release names both with `--hand-merged 977,978`.
 
 Taken by the maintainer on 2026-12-04:
 
@@ -79,6 +86,7 @@ In:
 | VE: verifier and evals | #899, #914, #915, #921 | M |
 | CR: cheaper reviews | #16, #916, #917 in part, #920 | M |
 | IO: batched script steps | #428, #882 | M |
+| NL: CodeRabbit's new review layout | #979 | M |
 
 Not in:
 
@@ -115,20 +123,20 @@ Not in:
 
 ```mermaid
 flowchart LR
-  P[Plan 0.12.0] --> W1[Wave 1: AC, LC, RH, TF] --> W2[Wave 2: BA, VE, CR] --> W3[Wave 3: IO] --> V[Version PR, release 0.12.0]
+  P[Plan 0.12.0] --> W1[Wave 1: AC, LC, RH, TF] --> W1b[Wave 1b: NL] --> W2[Wave 2: BA, VE, CR] --> W3[Wave 3: IO] --> V[Version PR, release 0.12.0]
 ```
 
-Summary: four entries, then three, then one, then the version PR and the release.
+Summary: four entries, then one, then three, then one, then the version PR and the release.
 
-Why this order: AC edits the role files that BA, VE and CR edit next. TF makes the tests pass on a machine that signs commits, which every later build uses. IO changes how script steps start, in functions that LC and BA change first.
+Why this order: AC edits the role files that BA, VE and CR edit next. TF makes the tests pass on a machine that signs commits, which every later build uses. IO changes how script steps start, in functions that LC and BA change first. NL changes `parseBody` and rule A in `scripts/bot-approval.jq`, which BA reads for `reviewItems`, so NL lands first and BA builds on it.
 
-| Part | AC | LC | RH | TF | BA | VE | CR | IO |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `run-wave.js` script calls | | `ioCall`, `readIo` (the `large` option goes) | | | | | | `ioCall`, `readIo`, new `ioBatch` |
-| `run-wave.js` other | | `landFixCheck`, `landReviewPrompt`, `syncUntested`, `bodyPrompt` | | | `ANSWER`, `answerPrompt`, `botReviewPrompt`, `checkNewCode`, `botCheck`, `bots`, the result of `runPRSteps` | `EVALS`, `DISPUTE`, `evalsRules`, `evalsVerdict`, `verifyPrompt`, `verifyOutcome`, `sameEval`, `sameList` | run gates, `reviewPrompt`, `reviewLoop`, `minorPass`, `minorRestore` | init block, `checkVersion`, `checkRoles`, `preflightPrompt`, `PREFLIGHT`, `endFacts`, the answer branch of `runPRSteps` |
-| `agents/` | `verifier`, the five writers, `reviewer`, `arch-reviewer` | | | | `bot-answerer`, `land-fixer` | `verifier`, `evals-writer` | `reviewer` | `pipeline-io`, `goals-preflight` |
-| `scripts/` | `token-report.sh` | `land-commits.sh` (`--check`, exit code) | `release.sh` | `cleanup.sh` | `bot-status.sh` (id lists, `reviewItems`) | `recover-evals.sh` | | `io.sh` (batch) |
-| SKILL.md | prompt-cache list, role table | land-fix part of step 11, body-edit part of step 9, two failure rows | release part | sweep part of step 12 | step 10 | steps 1 and 2 | steps 3 and 7, arguments | script steps, preflight |
+| Part | AC | LC | RH | TF | NL | BA | VE | CR | IO |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `run-wave.js` script calls | | `ioCall`, `readIo` (the `large` option goes) | | | | | | | `ioCall`, `readIo`, new `ioBatch` |
+| `run-wave.js` other | | `landFixCheck`, `landReviewPrompt`, `syncUntested`, `bodyPrompt` | | | | `ANSWER`, `answerPrompt`, `botReviewPrompt`, `checkNewCode`, `botCheck`, `bots`, the result of `runPRSteps` | `EVALS`, `DISPUTE`, `evalsRules`, `evalsVerdict`, `verifyPrompt`, `verifyOutcome`, `sameEval`, `sameList` | run gates, `reviewPrompt`, `reviewLoop`, `minorPass`, `minorRestore` | init block, `checkVersion`, `checkRoles`, `preflightPrompt`, `PREFLIGHT`, `endFacts`, the answer branch of `runPRSteps` |
+| `agents/` | `verifier`, the five writers, `reviewer`, `arch-reviewer` | | | | | `bot-answerer`, `land-fixer` | `verifier`, `evals-writer` | `reviewer` | `pipeline-io`, `goals-preflight` |
+| `scripts/` | `token-report.sh` | `land-commits.sh` (`--check`, exit code) | `release.sh` | `cleanup.sh` | `bot-approval.jq` (rule A, `parseBody`) | `bot-status.sh` (id lists, `reviewItems`) | `recover-evals.sh` | | `io.sh` (batch) |
+| SKILL.md | prompt-cache list, role table | land-fix part of step 11, body-edit part of step 9, two failure rows | release part | sweep part of step 12 | the rule A sentences of the bot gate | step 10 | steps 1 and 2 | steps 3 and 7, arguments | script steps, preflight |
 
 ## PRs
 
@@ -253,9 +261,51 @@ Invariants: A worktree with a file whose bytes on disk differ from what Git stor
 Acceptance: `node --test test/cleanup-sweep.test.mjs test/cloud-setup.test.mjs test/routine-guard.test.mjs test/land.test.mjs` passes, with `test/git-config-isolation.test.mjs`, also when run through `node --test test/*.test.mjs` with a signing config exported in the shell, and TF-1, TF-2 and TF-6 fail on the old code. TF-9, TF-10 and TF-11 pass on the old code, which keeps every file with an attribute, and fail on a build that reads only the two ids.
 QA: nothing is deleted. Precondition: `AGENT_PR_PIPELINE_HOME` is a new folder. Make a scratch clone of this repo. In it, put `* text=auto` in `.git/info/attributes`, and add a worktree named `wf_qa` under `.claude/worktrees/` on a branch whose tip is a commit of the default branch. Make it old enough for the sweep in the way the fixtures of `test/cleanup-sweep.test.mjs` do. Run `cleanup.sh sweep alfhen/agent-pr-pipeline <clone> --dry-run` with the script of the branch and with the script of the default branch, and report both. Expected: the old script keeps `wf_qa` with `converted files`, and the new one does not. After each change to the worktree below, make it old again in the same way, so the sweep does not stop at `changed in the last 24 hours`. Then give one tracked file of the worktree CRLF line ends: the new script keeps it. Restore that file and run the new script again: it does not keep `wf_qa`. The QA has no step for a name that starts with a double quote: no commit on GitHub holds such a name, and an unpushed commit keeps the worktree for another reason. TF-8 covers that case.
 
+### Wave 1b
+
+**NL CodeRabbit's new review layout (#979).** Round cap 3. Touches: `scripts/bot-approval.jq` (`frameComment`, `topRe`, new parts for the count line, the body pre-merge block and the outside-diff section, `parseBody`, the count-line tests of `ruleA`, `preMerge`), `test/clean-review.test.mjs` (new cases), new fixtures in `test/fixtures/clean-review/` (the real bodies named below), `skills/pr-pipeline/SKILL.md` (the rule A sentences of the bot gate). Gated: `scripts/**`, `skills/**`.
+
+The new layout, first seen on #960 on 2026-12-02, and on these reviews: #975 review 6323728603, #976 reviews 6324173896 and 6324551396, #977 reviews 6327239494 and 6328015290. Its parts:
+
+- A frame comment `<!-- actionable-findings-layout:v1 -->`, and a frame comment `<!-- actionable-inline:<64 hex> -->`.
+- A count line `**N actionable comment(s) inline** · <sub><picture>...</picture></sub> k`, with one badge and count for each rank. The `alt` of the badge `img` is the rank word. A body with no inline finding has no count line.
+- A body pre-merge block: `---`, a line `**Failed pre-merge checks (N)**` and N lines `` - `<Name> check` ``. The prompt fence then also has a `Failed pre-merge checks:` section.
+- An outside-diff section `### Outside the diff (N)`: one `<details>` for each item, with a rank badge and the title in the summary, a `<div>` with the path and the lines, a `<div>` of text, a prompt block and a `cr-comment` marker.
+
+Decisions:
+
+- The new count line gives `n` as the old one does. The counts of the badges add up to N, and each badge rank is a rank word that `isRankMinor` reads. A badge above Minor is a problem of rule A, as an inline comment above Minor is today.
+- A body pre-merge block needs a `pipeline-reviews` line of a trusted answer comment for the head that lists the review, with or without a count line. Its names are the same, in the same order, as the `- <Name> check:` items of the fence. This is stricter than the old layout with a count line, where the fence is not read, because the new layout shows the block in the body.
+- The outside-diff section gives `out` items with the same fields as `outParse` (path, title, rank), so `nitProblems` and BA's `reviewItems` read them unchanged.
+- The two frame comments are cut only in their exact form. Any other part of a new-layout body that this entry does not name keeps the refusal `has text outside the frame of a review`.
+- The old layout keeps every result it has today.
+
+Invariants:
+
+- No body that rule A refused before NL clears after NL, unless it is in the new layout and every part of it is one this entry names.
+- A body in either layout that has text outside the parts rule A reads is refused.
+- For each count line, the review clears only with the same number of top-level inline comments of the bot on that review, each at Minor or below and each answered by the user.
+- A failed pre-merge check in the body block, or in the fence of a new-layout body or of a body with no count line, never clears without a `pipeline-reviews` listing of the review. An old-layout body with a count line is unchanged: its fence is not read (fixture pr793 clears with no listing).
+
+| Id | Kind | Eval | Check |
+| --- | --- | --- | --- |
+| NL-1 | behaviour | Review 6328015290 (pre-merge block only) clears when a trusted answer comment for the head lists it. | `node --test test/clean-review.test.mjs`, real body as fixture. |
+| NL-2 | error path | The same fixture with no `pipeline-reviews` listing is refused with the line of the missing listing. | Same file. |
+| NL-3 | behaviour | Review 6324173896 (count line 1, one Minor inline comment) clears when the inline comment has an answer of the user. | Same file. |
+| NL-4 | error path | The same fixture with N set to 2, or with a badge count that does not add up to N, is refused. | Same file. |
+| NL-5 | error path | The same fixture with the badge `alt` set to `Major` is refused with the above-Minor line. | Same file. |
+| NL-6 | behaviour | Review 6327239494 (count line and a pre-merge block) clears only when both the inline answer and the listing are there. | Same file, three fixtures. |
+| NL-7 | error path | A pre-merge block whose names differ from the fence items, or whose N differs from its lines, is refused. | Same file. |
+| NL-8 | behaviour | Review 6323728603 (outside-diff section) gives two `out` items with the real paths and titles, and clears when the answer comment names each. | Same file. |
+| NL-9 | error path | A new-layout body with one extra line of free text, or an `actionable-inline` marker that is not 64 hex, is refused with the outside-the-frame line. | Same file. |
+| NL-10 | regression | Every old-layout fixture of `test/clean-review.test.mjs` and `test/bot-approval.test.mjs` gives the same result as before. | Both files. |
+
+Acceptance: `node --test test/clean-review.test.mjs test/bot-approval.test.mjs` and `node test/sim-pipeline.mjs` pass, and NL-1, NL-3, NL-6 and NL-8 fail on the old code.
+QA: read-only. For #975, #976, #977 and #978, run the branch's `scripts/bot-status.sh alfhen/agent-pr-pipeline <n>` and report `approvedBy`. Then a scratch script outside the checkout builds the input that `merge-pr.sh` builds, from real data, for six real reviews: the new-layout reviews 6323728603 (#975), 6324173896 (#976), 6327239494 and 6328015290 (#977), and two controls in the old layout, 6120198386 (#954, the last old-layout review of this repo, 2026-11-30) and 6087704298 (#925). For each one it makes that review the one bot review of its PR and sets its `commit_id` to the head, because rule A reads only reviews on the head. It keeps the real body and the real inline comments of that review. The script adds only these inputs, and the QA report lists each one: (1) for each inline comment, one reply by the user, whose text is the user's real reply on GitHub with `Note, not filed: ` put before it, because a real reply such as `Fixed in <sha>` is not an answer line; (2) one trusted answer comment with the `pipeline-reviews` listing of the review, which holds one `Note, not filed: <path> <title>` line for each outside-diff item, with the path and title of that item (two lines for 6323728603); (3) nothing else, so a request comment and a check run are as on the real PR. The script runs the branch's `bot-approval.jq` with `--arg why 1` on each input, and the same with the default branch's file, and reports both lines. Expected: for the four new-layout reviews the default file gives a line that names rule A (text outside the frame), and the branch gives no line that names rule A. For both controls the two lines are the same. For the real heads of #975, #976 and #978, run both files without changes: the lines are the same. Then run both files on the real head of #977, as the second check. Write nothing to GitHub.
+
 ### Wave 2
 
-**BA Bot answers (#481, #586 in part, #924, #967).** Round cap 4. Touches: `workflows/run-wave.js` (`ANSWER`, `answerPrompt`, `botReviewPrompt`, a new `declinedPrompt` and its schema, the rank map, `checkNewCode`, `botCheck`, `bots`, the bot fields of the result in `runPRSteps`), `agents/bot-answerer.md`, `agents/land-fixer.md` (one rule), `scripts/bot-status.sh` (the id lists, `reviewItems`, `answered`), `scripts/bot-approval.jq` (only so that `bot-status.sh` can use `parseBody` and `itemBlocks`; the gate does not change), `skills/pr-pipeline/SKILL.md` (step 10, the result fields), `test/sim-pipeline.mjs` (the case that pins "words only gets no check", new cases), `test/wave-prompts.test.mjs` (new cases), `test/bot-approval.test.mjs`, `test/clean-review.test.mjs`, `test/release.test.mjs` (the key lists of the status line). Gated: `workflows/**`, `agents/**`, `skills/**`.
+**BA Bot answers (#481, #586 in part, #924, #967).** Round cap 4. Touches: `workflows/run-wave.js` (`ANSWER`, `answerPrompt`, `botReviewPrompt`, a new `declinedPrompt` and its schema, the rank map, `checkNewCode`, `botCheck`, `bots`, the bot fields of the result in `runPRSteps`), `agents/bot-answerer.md`, `agents/land-fixer.md` (one rule), `scripts/bot-status.sh` (the id lists, `reviewItems`, `answered`), `scripts/bot-approval.jq` (only so that `bot-status.sh` can use `parseBody` and `itemBlocks`, as NL leaves them; the gate does not change), `skills/pr-pipeline/SKILL.md` (step 10, the result fields), `test/sim-pipeline.mjs` (the case that pins "words only gets no check", new cases), `test/wave-prompts.test.mjs` (new cases), `test/bot-approval.test.mjs`, `test/clean-review.test.mjs`, `test/release.test.mjs` (the key lists of the status line). Gated: `workflows/**`, `agents/**`, `skills/**`.
 
 - #481: the answer agent must return `findings`: one row for each bot finding it handled, `{ source, id, title, rankText, action, reason }`. `source` is `thread` or `review`. `id` is the number of the thread's first comment or of the review. A review row also has `item`, the index of the item in the body that the script printed. `action` is `fixed`, `declined` or `none`, and `none` is only for a review with no finding of its own.
 - `findings` is required. An answer without the list, or with no row for an open thread or an open review that the status script printed, stops the PR with `bot answer: <n> findings without a row`. `bot-status.sh` also prints `reviewIds`, the ids of the reviews with no answer, and `threadRanks`, a map from the id of each open thread to its rank word. The rank word is the part before the first `·` or `|` of the first line of the comment that is not empty and no HTML comment. HTML tags and every character that is no ASCII letter are taken out of it, and it is cut at 20 characters. The check compares sets, not counts: each id of the script needs a row with the same `source` and the same `id`. A row with an id the script did not print is ignored for the check and for the verdict call, and is logged. The ids come from the script, not from the agent.
@@ -433,6 +483,7 @@ QA: read-only. Run `bash scripts/io.sh --batch bot-status.sh alfhen/agent-pr-pip
 - **A `stability` eval always sends the PR to the maintainer (VE).** Today such a PR stops with `needs human` after a wasted round. After VE it ends ready, and the maintainer merges it.
 - **Writers lose other MCP servers (AC).** A product repo whose writers use another server, such as a docs or a design server, must add it. The pipeline has no setting for this today, and this plan adds none.
 - **The price of a 1-hour write (AC)** makes new ledger numbers a little higher than old ones for the same work. Compare releases with that in mind.
+- **NL reads a layout that CodeRabbit can change again.** Each part it adds is read as strictly as the old parts, so a new change refuses again with the same reason, and a person merges until the parser follows.
 - **`--hand-merged` (RH)** cannot prove that a person merged the PR: the agents use the same GitHub login. The proof is that the maintainer named the number.
 - **The batch form (IO)** makes one dead agent lose several reads. `ioCall` already tries a dead agent once more, and `ioBatch` does the same. Every script of a batch only reads, so the second try changes nothing.
 
