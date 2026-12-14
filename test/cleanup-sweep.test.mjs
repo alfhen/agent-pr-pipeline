@@ -1363,7 +1363,9 @@ const iconvOk = spawnSync('iconv', ['-f', 'UTF-8', '-t', 'CP932'], { input: '¥'
 test('a file with working-tree-encoding=CP932 whose text holds a yen sign keeps the worktree', { skip: !iconvOk && 'iconv cannot encode to CP932' }, () => {
   const t = build()
   writeFileSync(join(t.repo, 'y.txt'), '¥\n'); commitAll(t, 'y')
-  writeFileSync(join(t.repo, '.gitattributes'), 'y.txt working-tree-encoding=CP932\n'); commitAll(t, 'attr')
+  // Adding y.txt again under the new attribute would re-encode its stored text, so only the attribute file is added.
+  writeFileSync(join(t.repo, '.gitattributes'), 'y.txt working-tree-encoding=CP932\n')
+  must(t.repo, 'add', '.gitattributes'); must(t.repo, 'commit', '-qm', 'attr'); must(t.repo, 'push', '-q', 'origin', 'main')
   const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
   const f = join(w.path, 'y.txt')
   assert.equal(must(w.path, 'hash-object', f), must(w.path, 'hash-object', '--no-filters', f))
