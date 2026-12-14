@@ -1359,14 +1359,13 @@ test('a smudge-only filter keeps the worktree, also when both hash-object ids ma
   const r = sweep(t)
   keptAndThere(t, r, w, 'converted files')
 })
-test('a file with working-tree-encoding=CP932 whose text holds a yen sign keeps the worktree', (tc) => {
+const iconvOk = spawnSync('iconv', ['-f', 'UTF-8', '-t', 'CP932'], { input: '¥' }).status === 0
+test('a file with working-tree-encoding=CP932 whose text holds a yen sign keeps the worktree', { skip: !iconvOk && 'iconv cannot encode to CP932' }, () => {
   const t = build()
   writeFileSync(join(t.repo, 'y.txt'), '¥\n'); commitAll(t, 'y')
   writeFileSync(join(t.repo, '.gitattributes'), 'y.txt working-tree-encoding=CP932\n'); commitAll(t, 'attr')
   const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
   const f = join(w.path, 'y.txt')
-  // Only git's own checkout can say whether this host encodes to CP932: the iconv of macOS does not encode the file, so the two ids differ.
-  if (must(w.path, 'hash-object', f) !== must(w.path, 'hash-object', '--no-filters', f)) return tc.skip('git did not encode to CP932 here')
   assert.equal(must(w.path, 'hash-object', f), must(w.path, 'hash-object', '--no-filters', f))
   const r = sweep(t)
   keptAndThere(t, r, w, 'converted files')

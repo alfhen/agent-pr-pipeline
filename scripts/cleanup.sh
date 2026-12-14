@@ -249,16 +249,15 @@ converted_files() {
   n=0
   while IFS= read -r -d '' rec; do
     meta=${rec%%$'\t'*}; path=${rec#*$'\t'}
-    # Parameter expansion, because a here-string makes a temp file for each record in bash 3.2.
-    mode=${meta%% *}; sha=${meta#* }; stage=${sha#* }; sha=${sha%% *}
+    read -r mode sha stage <<<"$meta"
     [ "$stage" = 0 ] || { cc_done 0; return 0; }
     case "$mode" in 100644|100755) ;; *) continue ;; esac
     { [ -f "$wt/$path" ] && [ ! -L "$wt/$path" ]; } || continue
-    P[n]=$path; B[n]=$sha; n=$((n + 1)); printf '%s\0' "$path" >>"$lst" || { cc_done 0; return 0; }
+    P[n]=$path; B[n]=$sha; n=$((n + 1)); printf '%s\0' "$path" >>"$lst"
   done <"$stg"
   while IFS= read -r -d '' path; do
     { [ -f "$wt/$path" ] && [ ! -L "$wt/$path" ]; } || continue
-    P[n]=$path; B[n]=-; n=$((n + 1)); printf '%s\0' "$path" >>"$lst" || { cc_done 0; return 0; }
+    P[n]=$path; B[n]=-; n=$((n + 1)); printf '%s\0' "$path" >>"$lst"
   done <"$oth"
   [ "$n" -gt 0 ] || { cc_done 1; return; }
   git -C "$wt" check-attr --stdin -z filter working-tree-encoding text eol crlf ident <"$lst" >"$recs" 2>/dev/null || { cc_done 0; return 0; }
@@ -279,8 +278,7 @@ converted_files() {
       if [ "$all" = 1 ] || [ "$nc" = 1 ]; then
         # --stdin-paths reads one path per line, drops a final carriage return and unquotes a path that starts with a double quote.
         case "$path" in *$'\n'*|*$'\r'|'"'*) cc_done 0; return 0 ;; esac
-        # A failed write keeps the worktree: an empty list would read as no converted file.
-        printf '%s\n' "$path" >>"$cand" && printf '%s\n' "${B[i]}" >>"$exp" || { cc_done 0; return 0; }
+        printf '%s\n' "$path" >>"$cand"; printf '%s\n' "${B[i]}" >>"$exp"
       fi
       i=$((i + 1)); nc=0
     fi
