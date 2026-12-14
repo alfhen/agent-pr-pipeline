@@ -285,7 +285,7 @@ Invariants:
 - No body that rule A refused before NL clears after NL, unless it is in the new layout and every part of it is one this entry names.
 - A body in either layout that has text outside the parts rule A reads is refused.
 - For each count line, the review clears only with the same number of top-level inline comments of the bot on that review, each at Minor or below and each answered by the user.
-- A failed pre-merge check, in the body or in the fence, never clears without a `pipeline-reviews` listing of the review.
+- A failed pre-merge check in the body block, or in the fence of a new-layout body or of a body with no count line, never clears without a `pipeline-reviews` listing of the review. An old-layout body with a count line is unchanged: its fence is not read (fixture pr793 clears with no listing).
 
 | Id | Kind | Eval | Check |
 | --- | --- | --- | --- |
@@ -301,7 +301,7 @@ Invariants:
 | NL-10 | regression | Every old-layout fixture of `test/clean-review.test.mjs` and `test/bot-approval.test.mjs` gives the same result as before. | Both files. |
 
 Acceptance: `node --test test/clean-review.test.mjs test/bot-approval.test.mjs` and `node test/sim-pipeline.mjs` pass, and NL-1, NL-3, NL-6 and NL-8 fail on the old code.
-QA: read-only. For #975, #976, #977 and #978, run the branch's `scripts/bot-status.sh alfhen/agent-pr-pipeline <n>` and report `approvedBy`. Then a scratch script outside the checkout builds the same input that `merge-pr.sh` builds for each PR (reads only), runs the branch's `bot-approval.jq` with `--arg why 1` on it, and reports the line. Do the same with the default branch's file. Expected: on the branch no line names rule A for a review listed above, and any other line (the request time, the bot run) is the same on both. Write nothing to GitHub.
+QA: read-only. For #975, #976, #977 and #978, run the branch's `scripts/bot-status.sh alfhen/agent-pr-pipeline <n>` and report `approvedBy`. Then a scratch script outside the checkout builds the input that `merge-pr.sh` builds, but for each of the five real reviews (6323728603, 6324173896, 6327239494, 6328015290 and, as an unchanged-output control, 6324551396) it makes that review the one bot review of its PR: it sets `commit_id` to the head, takes the review's own inline comments, and adds a trusted answer comment with the `pipeline-reviews` listing. Rule A reads only reviews on the head, so the real head is not enough: #975 and #976 are merged and their reviews are on older commits, and the head review of #978 has an empty body. The script runs the branch's `bot-approval.jq` with `--arg why 1` on each input, and the same with the default branch's file, and reports both lines. Expected: the default file gives a rule A line for 6323728603, 6324173896, 6327239494 and 6328015290, and the branch gives none for them. For 6324551396 and for the real heads of #975, #976 and #978, the output is the same on both. Then run both files on the real head of #977, as the second check. Write nothing to GitHub.
 
 ### Wave 2
 
