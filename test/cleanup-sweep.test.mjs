@@ -1336,13 +1336,14 @@ test('a symlink, a gitlink and a file deleted on disk are not candidates', () =>
   assert.ok(!hasLine(r, /^KEPT/) && !hasLine(r, /cannot/), r.out)
 })
 test('a candidate whose path holds a newline, ends in CR or starts with a double quote keeps the worktree', () => {
-  const names = [['a\nb.txt', null], ['cr.txt\r', 'cr.txt'], ['"q.txt', 'q.txt']]
+  const names = [['a\nb.txt', null], ['cr.txt\r', 'cr.txt'], ['"q.txt"', 'q.txt']]
   for (const [name, twin] of names) {
     const t = build()
     writeFileSync(join(t.repo, name), 'same\n'); if (twin) writeFileSync(join(t.repo, twin), 'same\n')
     textAuto(t)
     const w = t.doneWt('wf_x-1'); ageAll(w.path, 8 * DAY)
     assert.ok(must(w.path, 'ls-files', '-z').split('\0').includes(name))
+    if (name.startsWith('"')) assert.ok(must(w.path, 'ls-files', '-z').split('\0').some((n) => n.startsWith('"')))
     const r = sweep(t)
     keptAndThere(t, r, w, 'converted files')
   }
