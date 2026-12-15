@@ -994,3 +994,191 @@ test('the pipeline-reviews parse is only in review-request.jq, and the wait and 
   assert.equal(reviewBodies(pr909(), scripts), 1)
   assert.equal(reviewBodies(pr909()), 0)
 })
+
+// CodeRabbit's new review layout (0.12.0 NL). The fixtures nl-pr*.json hold the real bodies of reviews 6323728603 (PR 975), 6324173896 (PR 976),
+// 6327239494 and 6328015290 (PR 977) and the real inline comments 4907887343 and 4910341123, on the scaffold of pr909. They hold no answer of the
+// user: each test adds the reply and the answer comment it needs.
+const nl975 = () => fixture('nl-pr975-6323728603.json')
+const nl976 = () => fixture('nl-pr976-6324173896.json')
+const nl977 = () => fixture('nl-pr977-6327239494.json')
+const nl974 = () => fixture('nl-pr974-6321561610.json')
+const nl977b = () => fixture('nl-pr977-6328015290.json')
+const NL_REPLY_976 = 'Fixed in 493238a. `release.sh` now refuses a trusted merge-cleared comment that does not match the record format, with or without `--hand-merged`. The hand-merge path runs only when there is no trusted record (`null`). A new test in `test/release.test.mjs` covers both cases and fails on the old code. A separate review checked the commit.\n\n_🤖 Addressed by [Claude Code](https://claude.com/claude-code)_\n'
+const NL_REPLY_977 = 'Fixed in 2a451717d75aa882a26be6c9668645d3e4abab81. `--base` now sets a flag, so an empty value is a supplied base that is not a full sha: both forms end with exit code 1 before the clone. Omitting `--base` still uses `origin/HEAD`. The base refusal test in `test/land-commits.test.mjs` has an empty case, which fails on the old script.\n\n_🤖 Addressed by [Claude Code](https://claude.com/claude-code)_\n'
+const NL_NOTE = 'Note, not filed: '
+const nlReview = (fx) => fx.reviews[0]
+const nlList = (fx) => `<!-- pipeline-reviews ${nlReview(fx).id} -->`
+const nlReply = (fx, commentId, text, login = fx.user) => { fx.comments.push({ id: commentId + 1, user: { login }, in_reply_to_id: commentId, pull_request_review_id: 8000, created_at: '2026-12-14T10:00:00Z', body: text }) }
+// An answer comment of the user for the head: the marker line, then the lines given (the listing line is one of them).
+const nlAnswer = (fx, lines) => { fx.issueComments.push({ id: 8101, user: { login: fx.user }, created_at: '2026-12-14T10:01:00Z', body: [`<!-- pipeline-bot-answer head=${fx.head} -->`, ...lines].join('\n') }) }
+const nlAnswerOf = (fx) => fx.issueComments.find((c) => c.body.startsWith('<!-- pipeline-bot-answer head='))
+const nlBody = (fx, f) => { const r = nlReview(fx); const to = f(r.body); assert.notEqual(to, r.body); r.body = to; return fx }
+const nlWhy = (id, rest) => `clean review: rule A: review ${id} ${rest}`
+const NL_NOLIST = (id) => nlWhy(id, 'has a failed pre-merge check and no pipeline-reviews line of a trusted answer comment for the head lists it')
+const NL_DIFFER = (id) => nlWhy(id, 'has failed pre-merge checks in its body that differ from the items of its prompt block in number, name or order')
+const NL_OUTSIDE = (id) => nlWhy(id, 'has text outside the frame of a review, which rule A does not read')
+const exact = (x, why) => { refused(x, RULE_A); assert.equal(x.why, why) }
+
+const nl1 = () => { const fx = nl977b(); nlAnswer(fx, [nlList(fx), 'Review 6328015290 holds one failed pre-merge check. Note, not filed: out of scope.']); return fx }
+const nl3 = () => { const fx = nl976(); nlReply(fx, 4907887343, NL_NOTE + NL_REPLY_976); return fx }
+const nl6 = (f = (l) => l, start = NL_NOTE) => { const fx = nl977(); nlReply(fx, 4910341123, start + NL_REPLY_977); nlAnswer(fx, f([nlList(fx), 'Review 6327239494 has one inline finding and one failed pre-merge check.'])); return fx }
+const NL8_LINES = [`${NL_NOTE}skills/pr-pipeline/SKILL.md, Update the writer tool summary.`, `${NL_NOTE}skills/pr-pipeline/SKILL.md, Update the cache-write weights in the script list.`]
+const nl8 = (lines = NL8_LINES, list = true) => { const fx = nl975(); nlAnswer(fx, [...(list ? [nlList(fx)] : []), 'Review 6323728603 has two findings outside the diff.', ...lines]); return fx }
+
+test('NL-1 the real review 6328015290 (a body pre-merge block, no count line) clears when a trusted answer comment lists it', () => {
+  const fx = nl1()
+  assert.ok(fx.reviews[0].body.includes('**Failed pre-merge checks (1)**'))
+  assert.doesNotMatch(fx.reviews[0].body, /actionable comment|Actionable comments posted/)
+  merged(run(fx))
+})
+
+test('NL-2 the review 6328015290 with no pipeline-reviews listing is refused with the line of the missing listing', () => {
+  const fx0 = nl1()
+  assert.ok(nlAnswerOf(fx0).body.includes('<!-- pipeline-reviews 6328015290 -->'))
+  merged(run(fx0))
+  const fx = nl1(); nlAnswerOf(fx).body = nlAnswerOf(fx).body.replace('<!-- pipeline-reviews 6328015290 -->\n', '')
+  assert.ok(!nlAnswerOf(fx).body.includes('pipeline-reviews'))
+  exact(run(fx), NL_NOLIST('6328015290'))
+})
+
+test('NL-3 the real review 6324173896 (count line 1, one Minor inline comment) clears when the user answered the comment', () => {
+  const fx = nl3()
+  assert.equal(fx.comments[0].id, 4907887343)
+  assert.match(fx.reviews[0].body, /\*\*1 actionable comment inline\*\*/)
+  merged(run(fx))
+})
+
+test('NL-4 the review 6324173896 is refused when its count is 2, and when the badge counts do not add up to N', () => {
+  const fx0 = nl3()
+  assert.ok(fx0.reviews[0].body.includes('**1 actionable comment inline**'))
+  merged(run(fx0))
+  exact(run(nlBody(nl3(), (b) => b.replace('**1 actionable comment inline**', '**2 actionable comments inline**').replace('</picture></sub> 1\n', '</picture></sub> 2\n'))),
+    'clean review: rule A: review 6324173896 says 2 inline comments and has 1')
+  exact(run(nlBody(nl3(), (b) => b.replace('</picture></sub> 1\n', '</picture></sub> 2\n'))), nlWhy('6324173896', 'has a count line whose badge counts do not add up to 1'))
+})
+
+test('NL-5 the review 6324173896 with the badge alt Major is refused with the above-Minor line, while its comment stays Minor', () => {
+  const fx0 = nl3()
+  assert.ok(fx0.reviews[0].body.includes('alt="Minor"'))
+  assert.ok(fx0.comments[0].body.includes('</picture> Minor**'))
+  merged(run(fx0))
+  const x = run(nlBody(nl3(), (b) => b.replace('alt="Minor"', 'alt="Major"')))
+  exact(x, nlWhy('6324173896', 'has a count line with a badge above Minor or with no rank'))
+  assert.ok(x.why.includes('above Minor'))
+})
+
+test('NL-6 the real review 6327239494 clears only with both the answer of its inline comment and the pipeline-reviews listing', () => {
+  merged(run(nl6()))
+  exact(run(nl6((l) => l.filter((x) => !x.startsWith('<!-- pipeline-reviews')))), NL_NOLIST('6327239494'))
+  exact(run(nl6((l) => l, '')), nlWhy('6327239494', 'has an inline finding with no answer of the user'))
+})
+
+test('NL-7 a body pre-merge block whose names differ, whose N differs from its lines, or whose order differs from the fence is refused, with a listing', () => {
+  merged(run(nl1()))
+  exact(run(nlBody(nl1(), (b) => b.replace('- `Out of Scope Changes check`', '- `Title check`'))), NL_DIFFER('6328015290'))
+  exact(run(nlBody(nl1(), (b) => b.replace('**Failed pre-merge checks (1)**', '**Failed pre-merge checks (2)**'))), NL_DIFFER('6328015290'))
+  const two = (bodyOrder) => nlBody(nl1(), (b) => b
+    .replace('**Failed pre-merge checks (1)**\n\n- `Out of Scope Changes check`', '**Failed pre-merge checks (2)**\n\n' + bodyOrder.map((n) => `- \`${n}\``).join('\n'))
+    .replace('- Out of Scope Changes check:', '- Out of Scope Changes check:\nMove the extra work out.\n\n- Title check:\nShorten the title.\n\n- Out of Scope Changes check:').replace('\n\n- Out of Scope Changes check:\nMove the', '\n\nMove the'))
+  const fence = (fx) => nlReview(fx).body.match(/```\n([\s\S]*?)\n```/)[1]
+  const same = two(['Out of Scope Changes check', 'Title check'])
+  assert.deepEqual(fence(same).split('\n').filter((l) => /^- .* check:$/.test(l)), ['- Out of Scope Changes check:', '- Title check:'])
+  merged(run(same))
+  exact(run(two(['Title check', 'Out of Scope Changes check'])), NL_DIFFER('6328015290'))
+})
+
+test('NL-8 the real review 6323728603 gives two outside-diff items with the real paths and titles, and clears when the answer comment names each', () => {
+  merged(run(nl8()))
+  const first = 'skills/pr-pipeline/SKILL.md: Update the writer tool summary'
+  const second = 'skills/pr-pipeline/SKILL.md: Update the cache-write weights in the script list'
+  const x1 = run(nl8([NL8_LINES[1]]))
+  exact(x1, nlWhy('6323728603', `has an item (${first}.) with no answer line of its own that names its path and its title`))
+  const x2 = run(nl8([NL8_LINES[0]]))
+  exact(x2, nlWhy('6323728603', `has an item (${second}.) with no answer line of its own that names its path and its title`))
+  assert.ok(x1.why.includes(first) && x1.why.includes('no answer line') && !x1.why.includes(second))
+  assert.ok(x2.why.includes(second) && x2.why.includes('no answer line') && !x2.why.includes(first))
+})
+
+test('NL-9 a new-layout body with free text, a marker that is not 64 hex, another layout comment or an old count line is refused as text outside the frame', () => {
+  const fx0 = nl3()
+  const b0 = fx0.reviews[0].body
+  assert.ok(b0.includes('<!-- actionable-findings-layout:v1 -->'))
+  assert.match(b0, /<!-- actionable-inline:[0-9a-f]{64} -->/)
+  assert.ok(!b0.includes('Actionable comments posted'))
+  merged(run(fx0))
+  const why = NL_OUTSIDE('6324173896')
+  exact(run(nlBody(nl3(), (b) => b.replace('</picture></sub> 1\n', '</picture></sub> 1\nCheck the foo.\n'))), why)
+  exact(run(nlBody(nl3(), (b) => b.replace(/(<!-- actionable-inline:[0-9a-f]{63})[0-9a-f] -->/, '$1 -->'))), why)
+  exact(run(nlBody(nl3(), (b) => b.replace('<!-- actionable-findings-layout:v1 -->', '<!-- actionable-findings-layout:v2 -->'))), why)
+  exact(run(nlBody(nl3(), (b) => b.replace('</picture></sub> 1\n', '</picture></sub> 1\n\n**Actionable comments posted: 1**\n'))), why)
+})
+
+test('NL-11 an answer comment, an inline comment or an inline reply of another login is not counted', () => {
+  const a = nl1()
+  assert.equal(nlAnswerOf(a).user.login, 'alfhen'); merged(run(a))
+  nlAnswerOf(a).user.login = 'someone'
+  exact(run(a), NL_NOLIST('6328015290'))
+  const b = nl3()
+  assert.equal(b.comments[0].user.login, BOT); merged(run(b))
+  b.comments[0].user.login = 'someone'
+  exact(run(b), 'clean review: rule A: review 6324173896 says 1 inline comments and has 0')
+  const c = nl3()
+  assert.equal(c.comments[1].user.login, 'alfhen'); merged(run(c))
+  c.comments[1].user.login = 'someone'
+  const xc = run(c)
+  refused(xc, REPLIES); assert.equal(xc.why, 'clean review: not every top-level inline comment of the bot has a reply of the user (replies missing)')
+})
+
+test('NL-12 a failed pre-merge check in the fence of a new-layout body never clears without a listing, with or without a count line', () => {
+  const section = '\n\nFailed pre-merge checks:\n- Title check:\nUse a shorter title.\n\nAfter applying the fix'
+  const fx0 = nl3()
+  assert.ok(!fx0.issueComments.some((c) => c.body.includes('pipeline-reviews')))
+  merged(run(fx0))
+  const a = nlBody(nl3(), (b) => b.replace('\n\nAfter applying the fix', section))
+  assert.match(nlReview(a).body, /```\n[\s\S]*Failed pre-merge checks:\n- Title check:\nUse a shorter title\.[\s\S]*```/)
+  const xa = run(a)
+  exact(xa, NL_NOLIST('6324173896')); assert.ok(xa.why.includes('pipeline-reviews'))
+  const fx1 = nl8(NL8_LINES, false)
+  assert.ok(!/actionable comment/.test(nlReview(fx1).body))
+  assert.match(nlReview(fx1).body, /```\n[\s\S]*Outside diff comments:[\s\S]*```/)
+  assert.ok(!fx1.issueComments.some((c) => c.body.includes('pipeline-reviews')))
+  merged(run(fx1))
+  const b = nlBody(nl8(NL8_LINES, false), (x) => x.replace('\n\nAfter applying the fix', '\n\nFailed pre-merge checks:\n- Title check:\n\nAfter applying the fix'))
+  const xb = run(b)
+  exact(xb, NL_NOLIST('6323728603')); assert.ok(xb.why.includes('pipeline-reviews'))
+})
+
+test('NL-13 an inline comment with no answer line, above Minor or of another review makes rule A refuse a new-layout count line', () => {
+  const fx0 = nl3()
+  assert.ok(fx0.comments[1].body.startsWith(NL_NOTE)); merged(run(fx0))
+  const a = nl3(); a.comments[1].body = NL_REPLY_976
+  assert.ok(a.comments[1].body.startsWith('Fixed in 493238a.'))
+  exact(run(a), nlWhy('6324173896', 'has an inline finding with no answer of the user'))
+  const b = nl3(); assert.ok(b.comments[0].body.includes('</picture> Minor**'))
+  b.comments[0].body = b.comments[0].body.replace('</picture> Minor**', '</picture> Major**')
+  assert.ok(nlReview(b).body.includes('alt="Minor"'))
+  exact(run(b), nlWhy('6324173896', 'has an inline comment above Minor or with no rank'))
+  const c = nl3(); assert.equal(c.comments[0].pull_request_review_id, 6324173896)
+  c.comments[0].pull_request_review_id = 6324173897
+  exact(run(c), 'clean review: rule A: review 6324173896 says 1 inline comments and has 0')
+})
+
+test('NL-14 an outside-diff item ranked Major, or a count that differs from its items, is refused also when every item has its answer line', () => {
+  merged(run(nl8()))
+  const a = nlBody(nl8(), (b) => b.replace('alt="Minor"', 'alt="Major"'))
+  const xa = run(a)
+  exact(xa, nlWhy('6323728603', 'has an item above Minor or with no rank')); assert.ok(xa.why.includes('above Minor'))
+  const b = nlBody(nl8(), (x) => x.replace('### Outside the diff (2)', '### Outside the diff (3)'))
+  exact(run(b), nlWhy('6323728603', 'has an outside-diff block whose number of items differs from its summary'))
+})
+
+test('NL-R1-1 the real review 6321561610 (count line 2, two markers, two Minor inline comments) clears when the user answered both, and refuses a marker count that differs from N', () => {
+  const two = () => { const fx = nl974(); fx.comments.forEach((c) => nlReply(fx, c.id, NL_NOTE + 'Not a defect: ' + c.id)); return fx }
+  const fx0 = two()
+  assert.deepEqual(fx0.comments.filter((c) => c.in_reply_to_id === null).map((c) => c.id), [4905651275, 4905651278])
+  assert.equal(fx0.reviews[0].body.match(/<!-- actionable-inline:[0-9a-f]{64} -->/g).length, 2)
+  merged(run(fx0))
+  const marker = /\n<!-- actionable-inline:[0-9a-f]{64} -->(?=\n<!-- actionable-inline)/
+  exact(run(nlBody(two(), (b) => b.replace(marker, ''))), NL_OUTSIDE('6321561610'))
+  exact(run(nlBody(two(), (b) => b.replace('\n---\n', '\n<!-- actionable-inline:' + 'a'.repeat(64) + ' -->\n---\n'))), NL_OUTSIDE('6321561610'))
+})
