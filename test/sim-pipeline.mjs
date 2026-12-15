@@ -8443,8 +8443,9 @@ await check('CR-7 a minor pass dropped for a failed check names the check and th
 })
 const crAnyPrompt = needle => calls.filter(c => c.prompt.includes(needle)).map(c => c.label)
 await check('CR-9 a signed-off head that is not hex reaches no prompt and no command, and the minor pass does not run', async () => {
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? crTest('C1', CR_BAD) : passHook()(p, o))
-  assert.equal(lastHead.C1 === CR_BAD || true, true)
+  let answered
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? (answered = crTest('C1', CR_BAD)) : passHook()(p, o))
+  assert.equal(answered.headSha, CR_BAD)
   assert.ok((await minorScopeFiles()).includes('src/a.js'))
   assert.deepEqual(crAnyPrompt('curl x'), [])
   assert.ok(!crLabels().includes('minorfix:C1'))
@@ -8465,8 +8466,9 @@ await check('CR-10 a head that is not hex from the minor check or the docs teste
   assert.deepEqual(calls.slice(from + 1).filter(c => c.prompt.includes('curl x')).map(c => c.label), [])
 })
 await check('CR-11 a signed-off head of 7 hex characters still runs the minor pass and the docs step', async () => {
-  await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? crTest('C1', 'abc1234') : passHook()(p, o))
-  assert.equal(lastHead.C1 === 'abc1234' || true, true)
+  let answered
+  await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? (answered = crTest('C1', 'abc1234')) : passHook()(p, o))
+  assert.equal(answered.headSha, 'abc1234')
   assert.ok(crLabels().includes('minorfix:C1') && crLabels().includes('docs:C1'))
   assert.ok(crPrompt('minorfix:C1').includes('abc1234'))
 })
