@@ -76,6 +76,8 @@ Evals:
 | A01-1 | behaviour | <one plain sentence a person can read> | <the command or steps, with the expected result> |
 | A01-2 | error path | <what happens on bad input> | <the command or steps> |
 
+An entry that changes how items are paired, matched or compared needs an eval for equal inputs and one for a partly paired rest. A `regression` eval for a flaky test that is stable now can carry `stability: true`, with a check that names the number of runs. A PR with such a passing eval goes to the maintainer, because it never failed before the fix.
+
 Regression test: <the unit and e2e tests, with fixture inputs>.
 Acceptance: <the command that passes>, and <the test> fails on the old code because <reason>.
 QA: <optional. What a person would try by hand: commands, inputs, combinations with existing options. Leave it out for refactors and internal changes that add or change no script, workflow step or role agent. For a script, a workflow step or a role agent, the QA line runs the built thing read-only on real input, such as a real file from the default branch, and made-up input alone is not enough.>
