@@ -436,3 +436,30 @@ test('A10-10 an earlier verifier result stays when a change leaves the eval as i
     assert.deepEqual(Object.keys(JSON.parse(r2.stdout).results), ['C1-2'])
   }
 })
+
+test('VE-6 a dispute that changes only the stability flag leaves the old verifier result out', () => {
+  const list3 = [...list1, ev('C1-3', 'regression')]
+  const mk = change => [
+    { label: 'evals:C1', answer: writer(list3) },
+    { label: 'evalsarch:C1#1', answer: ok },
+    { label: 'implement:C1', answer: { pushed: true } },
+    { label: 'verify:C1#1', answer: verifier([row('C1-1', 'pass'), row('C1-2', 'pass'), row('C1-3', 'pass')]) },
+    { label: 'fix:C1#1', answer: { disputes: [{ id: 'C1-3' }] } },
+    { label: 'dispute:C1#1', answer: { ruling: 'change', reason: 'r', eval: change }, prompt: disputePrompt(list3[2]) },
+    { label: 'evalsarch:C1#d1', answer: ok, prompt: listPrompt([list3[0], list3[1], change]) },
+  ]
+  const flagged = { ...list3[2], stability: true }
+  const plain = { ...list3[2] }
+  for (const k of ['kind', 'statement', 'check']) assert.equal(flagged[k], list3[2][k])
+  assert.equal(flagged.stability, true)
+  for (const form of FORMS) {
+    const r = run(build(form, mk(flagged)))
+    assert.equal(r.status, 0, r.stderr)
+    const out = JSON.parse(r.stdout)
+    assert.deepEqual(Object.keys(out.results), ['C1-1', 'C1-2'])
+    assert.equal(out.evals.find(e => e.id === 'C1-3').stability, true)
+    const r2 = run(build(form, mk(plain)))
+    assert.equal(r2.status, 0, r2.stderr)
+    assert.deepEqual(Object.keys(JSON.parse(r2.stdout).results), ['C1-1', 'C1-2', 'C1-3'])
+  }
+})
