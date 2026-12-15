@@ -2126,6 +2126,14 @@ async function bots(pr, n, headSha, issues, history, minors) {
       answers.push(ans)
       if (ans.headMoved) return stop(`bot answer: head moved (${ans.newHead || 'an unknown head'} is not the expected ${ans.expectedHead || headSha})`, { headSha: (ans.codeChanged && ans.headSha) || headSha })
       pushed = ans.codeChanged === true
+      // The answer agent's own word that it pushed nothing is not proof: the head is read again, and a head that no tester and reviewer saw is checked.
+      if (!pushed) {
+        const again = await readStatus(`botstatus${round}r`)
+        if (again.fail) return stop(again.fail)
+        if (typeof again.status.head !== 'string' || !/^[0-9a-f]{40}$/.test(again.status.head)) return stop('bot status: head not a sha')
+        headSha = again.status.head
+        judged = headSha
+      }
       if (pushed) {
         if (/^[0-9a-f]{40}$/.test(ans.headSha || '')) judged = ans.headSha
         botChangedState[pr.id] = n
@@ -2160,7 +2168,8 @@ async function bots(pr, n, headSha, issues, history, minors) {
     // A review item of a major whose verdict did not hold stays a target until a verdict holds, because a push moves the head past the review. A thread keeps its reply, so the status line lists it.
     const keys = new Set(targets.map(t => groupKey(t.g)))
     for (const [k, t] of carry) if (!keys.has(k)) targets.push(t)
-    const check = dirty || pushed
+    // A head other than the one the first status read confirmed has had no tester and no reviewer, whatever the fixer or the answer agent reported.
+    const check = dirty || pushed || headSha !== fromSha
     dirty = false
     const verdict = targets.length === 0 ? null : async () => {
       verified = true

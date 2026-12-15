@@ -67,14 +67,13 @@ answeredAny=$(jq -c --arg prefix "<!-- pipeline-bot-answer head=" --arg user "$u
 reviewList=$(jq -L "$here" --arg head "$head" --argjson answered "$answered" 'include "review-request";
   . as $in
   | listedReviewIds($answered) as $listed
-  | [.reviews[] | select(.commit_id == $head and (.user.login | IN($in.bots[]))) | (.body // "" | stripComments) as $b
-    | select(($b | length) > 0 and ($b | nofinding | not))
+  | [.reviews[] | select(.commit_id == $head and (.user.login | IN($in.bots[]))) | select(holdsFinding)
     | {id, listed: ((.id | tostring) as $id | $listed | index($id) != null)}]' <<<"$input") || fail "cannot count the review bodies"
 bodies=$(jq '[.[] | select(.listed | not)] | length' <<<"$reviewList") || fail "cannot count the review bodies"
 reviewIds=$(jq -c '[.[] | select(.listed | not) | .id]' <<<"$reviewList") || fail "cannot list the review ids"
 listedAny=$(jq -L "$here" --argjson answered "$answeredAny" 'include "review-request";
   . as $in | listedReviewIds($answered) as $listed
-  | [.reviews[] | select((.user.login | IN($in.bots[])) and ((.id | tostring) as $id | $listed | index($id) != null)) | .id]' <<<"$input") || fail "cannot list the answered reviews"
+  | [.reviews[] | select((.user.login | IN($in.bots[])) and holdsFinding and ((.id | tostring) as $id | $listed | index($id) != null)) | .id]' <<<"$input") || fail "cannot list the answered reviews"
 wanted=$(jq -c --argjson any "$listedAny" '[.[].id] + $any | unique' <<<"$reviewList") || fail "cannot list the review ids"
 items=$(jq -c --arg items 1 --argjson ids "$wanted" -f "$here/bot-approval.jq" <<<"$input") || fail "cannot read the review items"
 reviewItems=$(jq -c --argjson open "$reviewIds" '[.[] | select(.review as $r | $open | index($r))]' <<<"$items") || fail "cannot list the review items"

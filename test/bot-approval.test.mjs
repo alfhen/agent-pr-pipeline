@@ -658,3 +658,30 @@ test('BA-R3-1 the items of a review stay on answered after the head moved past t
   const b = statusOfFixture(moved('someone-else'))
   assert.deepEqual(b.answered, [])
 })
+
+test('BA-R4-1 an empty or no-finding review body is a finding on no list, and an unreadable body gives one item with an empty rank', () => {
+  const mk = ({ body, moved, listed }) => {
+    const fx = fixtureOf('nl-pr975-6323728603.json')
+    const old = fx.head
+    const rev = fx.reviews.find((r) => r.id === 6323728603)
+    rev.body = body
+    assert.equal(rev.body, body)
+    if (moved) fx.head = 'f'.repeat(40)
+    else assert.equal(rev.commit_id, fx.head)
+    if (listed) fx.issueComments.push({ id: 5, user: { login: 'alfhen' }, body: `<!-- pipeline-bot-answer head=${old} -->\n<!-- pipeline-reviews 6323728603 -->\nNote, not filed: x y` })
+    else assert.ok(!fx.issueComments.some((c) => /6323728603/.test(c.body)))
+    return statusOfFixture(fx)
+  }
+  for (const moved of [false, true]) {
+    for (const body of ['', 'Gitar has auto-approved this PR']) assert.deepEqual(mk({ body, moved, listed: true }).answered, [], JSON.stringify({ body, moved }))
+    assert.deepEqual(mk({ body: 'some unknown text', moved, listed: true }).answered, [{ source: 'review', id: 6323728603, item: 0, rank: '' }])
+  }
+  for (const body of ['', 'Gitar has auto-approved this PR']) {
+    const s = mk({ body, moved: false, listed: false })
+    assert.deepEqual([s.reviewIds, s.reviewItems, s.reviewBodies], [[], [], 0])
+  }
+  const u = mk({ body: 'some unknown text', moved: false, listed: false })
+  assert.deepEqual(u.reviewIds, [6323728603])
+  assert.deepEqual(u.reviewItems, [{ review: 6323728603, item: 0, rank: '' }])
+  assert.equal(u.reviewBodies, 1)
+})

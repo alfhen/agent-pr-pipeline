@@ -206,8 +206,8 @@ const agentRaw = async (prompt, o) => {
     return overlap.down.has(id) ? null : overlap.fail.has(id) ? { exitCode: 1, output: 'pr-overlap: cannot read the files of #9' } : { exitCode: 0, output: 'none' }
   }
   // A later read of the status in a run (botstatus2, ...) comes after the answer agent replied: nothing is open then.
-  if (o.label.startsWith('io:') && /#botstatus\d*$/.test(o.label)) {
-    const later = /\d$/.test(o.label)
+  if (o.label.startsWith('io:') && /#botstatus\d*r?$/.test(o.label)) {
+    const later = /\dr?$/.test(o.label)
     const threads = !later && (land.threads.has(id) || ['C2', 'L1', 'B1', 'W1'].includes(id)) ? 1 : 0
     const bodies = !later && land.bodies.has(id) && !land.answered.has(id) ? 1 : 0
     return land.statusDown.has(id) ? { exitCode: 1, output: 'bot-status: cannot read the reviews' } : { exitCode: 0, output: JSON.stringify({ head: land.headMoved.has(id) ? 'moved' : lastHead[id], approvedBy: ['gitar-bot'], seenHead: ['gitar-bot'], openThreads: threads, pending: land.pendingBot.has(id) ? ['Gitar'] : [], reviewBodies: bodies, ...listsFor(threads, bodies) }) }
@@ -271,7 +271,7 @@ const agentRaw = async (prompt, o) => {
   if (o.label.startsWith('open')) return { prNumber: numberById ? numberOf(id) : 100 + calls.length, prUrl: 'u', issuesCreated: id === 'C2' ? ['https://github.com/o/r/issues/21'] : [] }
   if (o.label.startsWith('botwait')) return id === 'C1' && failWait ? null : { approvedBy: ['the-waiter-says-so'], openComments: ['C2', 'L1', 'B1', 'W1'].includes(id) || land.waitOpen.has(id) ? 2 : 0 }
   if (o.label.startsWith('botanswer')) land.answered.add(id)
-  if (o.label.startsWith('botanswer')) return { codeChanged: id !== 'W1', headSha: shaT('answer-' + id), closesIssues: id === 'C2' ? [21] : [], notes: 'anchored the regex', worktree: wt(o) }
+  if (o.label.startsWith('botanswer')) return { codeChanged: id !== 'W1', headSha: id === 'W1' ? lastHead[id] : shaT('answer-' + id), closesIssues: id === 'C2' ? [21] : [], notes: 'anchored the regex', worktree: wt(o) }
   if (o.label.startsWith('landfix')) return { readyToMerge: true, headSha: 'abc', notes: 'ok', worktree: wt(o) }
   return null
 }
@@ -7427,6 +7427,7 @@ const rwHook = ({ start = RW_H, first = [1, 0], end = [0, 0], codeChanged = true
   if (o.label === 'io:AN#landhead2') return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: endHead, approvedBy: [] }) })
   if (o.label === 'io:AN#landhead') return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: start, approvedBy: [] }) })
   if (o.label === 'io:AN#botstatus') return rwStatus(o.label, start, first[0], first[1])
+  if (o.label === 'io:AN#botstatus1r') return rwStatus(o.label, endHead, end[0], end[1])
   if (o.label === 'io:AN#endstatus') return rwStatus(o.label, endHead, end[0], end[1])
   if (o.label === 'io:AN#endci') return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: endHead, state: 'success', failed: [], timedOut: false }) })
   if (o.label === 'botanswer:AN') return { codeChanged, headSha: endHead, closesIssues: [], notes: 'n', worktree: '/wt/AN' }
@@ -8679,7 +8680,7 @@ const ba = async ({ first = {}, later = {}, answer = { codeChanged: false }, ver
     seen.push({ label: o.label, agentType: o.agentType, prompt: p })
     if (hook) { const h = hook(p, o); if (h !== undefined) return h }
     if (o.label === 'io:BA#botstatus') { const x = baStatus(o, first); statusHeads.push(JSON.parse(x.output.split('\n')[1]).head); return x }
-    if (/^io:BA#botstatus\d+$/.test(o.label)) return baStatus(o, later)
+    if (/^io:BA#botstatus\d+r?$/.test(o.label)) return baStatus(o, later)
     if (/^botanswer:BA(#\d+)?$/.test(o.label)) return typeof answer === 'function' ? answer(p, o) : answer
     if (/^botdeclined:BA#/.test(o.label)) return verdict ? verdict(p, o, baRowsIn(p)) : undefined
     if (review && /^botreview:BA#/.test(o.label)) return review(p, o)
@@ -9085,4 +9086,56 @@ await check('BA-R3-4 the verdict call of a round whose answer pushed judges the 
   assert.equal(same.r.ready, true, JSON.stringify(same.r.reason))
   const other = await run(baHolds(() => true, same.statusHead))
   assert.notEqual(other.r.ready, true)
+})
+
+await check('BA-R4-2 a head that no tester and reviewer saw gets both before the PR is ready, whatever the fixer or the answer agent reports', async () => {
+  const F = 'f'.repeat(40)
+  const first = baThreads({ 101: 'Major' })
+  const withHead = (test, review) => ({ test: (p, o) => (test && test(p, o)) || { pass: true, headSha: lastHead.BA, checks: [chk('lint')] }, review: (p, o) => (review && review(p, o)) || reviewOf([], { headSha: lastHead.BA }) })
+  const noCall = x => !x.labels.some(l => /^test:BA#bots/.test(l) || /^botreview:BA#/.test(l))
+  const blocked = x => { assert.notEqual(x.r.ready, true); assert.ok(!('land' in x.r)) }
+  const A = async ({ move = true, review, test } = {}) => {
+    const answer = { codeChanged: false, findings: [baRow(101)] }
+    const hook = (p, o) => { if (o.label === 'fix:BA#bots1') { if (move) lastHead.BA = F; return { changed: false, summary: 'x' } } return undefined }
+    const verdict = (p, o, rows) => baHolds(() => o.label.endsWith('#2'))(p, o, rows)
+    const x = await ba({ first, answer, later: { answered: [{ source: 'thread', id: 101, rank: 'Major' }] }, verdict, rounds: 2, hook, ...withHead(test, review) })
+    assert.equal(answer.codeChanged, false)
+    return x
+  }
+  const a1 = await A()
+  assert.notEqual(F, a1.statusHead)
+  assert.ok(a1.labels.includes('test:BA#bots2') && a1.labels.includes('botreview:BA#2'), a1.labels.join(' '))
+  assert.equal(a1.r.ready, true)
+  assert.equal(a1.r.land.split(':')[1], F)
+  const a2 = await A({ review: (p, o) => o.label === 'botreview:BA#2' ? reviewOf([f('blocker', 'bad')]) : undefined })
+  assert.ok(a2.labels.includes('test:BA#bots2') && a2.labels.includes('botreview:BA#2'))
+  blocked(a2)
+  const a3 = await A({ test: (p, o) => o.label === 'test:BA#bots2' ? { pass: false, headSha: F, checks: [chk('lint', { pass: false })] } : undefined })
+  assert.ok(a3.labels.includes('test:BA#bots2') && a3.labels.includes('botreview:BA#2'))
+  blocked(a3)
+  const a4 = await A({ move: false })
+  assert.equal(a4.r.ready, true)
+  assert.equal(a4.r.land.split(':')[1], a4.statusHead)
+  for (const rank of ['Minor', 'Major']) {
+    const B = async ({ move = true, review, test } = {}) => {
+      const answer = { codeChanged: false, findings: [baRow(101, 'declined', { rankText: rank })] }
+      const hook = (p, o) => { if (o.label === 'botanswer:BA' && move) lastHead.BA = F; return undefined }
+      return ba({ first: baThreads({ 101: rank }), answer, later: { answered: [{ source: 'thread', id: 101, rank }] }, rounds: 2, hook, ...withHead(test, review) })
+    }
+    const b1 = await B()
+    assert.ok(b1.labels.findIndex(l => /^test:BA#bots/.test(l)) > b1.labels.indexOf('botanswer:BA'), b1.labels.join(' '))
+    assert.ok(b1.labels.findIndex(l => /^botreview:BA#/.test(l)) > b1.labels.indexOf('botanswer:BA'))
+    assert.equal(b1.r.ready, true, JSON.stringify(b1.r.reason))
+    assert.equal(b1.r.land.split(':')[1], F)
+    const b2 = await B({ review: () => reviewOf([f('blocker', 'bad')]) })
+    assert.ok(b2.labels.some(l => /^test:BA#bots/.test(l)) && b2.labels.some(l => /^botreview:BA#/.test(l)))
+    blocked(b2)
+    const b3 = await B({ test: () => ({ pass: false, headSha: F, checks: [chk('lint', { pass: false })] }) })
+    assert.ok(b3.labels.some(l => /^test:BA#bots/.test(l)) && b3.labels.some(l => /^botreview:BA#/.test(l)))
+    blocked(b3)
+    const b4 = await B({ move: false })
+    assert.ok(noCall(b4))
+    assert.equal(b4.r.ready, true)
+    assert.equal(b4.r.land.split(':')[1], b4.statusHead)
+  }
 })
