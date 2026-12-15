@@ -83,3 +83,17 @@ test('the architecture reviewer, the implementer and the fixer have the 600-line
     assert.match(text, /file over 600 lines by line range: the changed parts, the functions they call and the callers/, name);
   }
 });
+
+test('reviewer reads the diff from the last head in round 2 of a plan PR, with a call limit', () => {
+  assert.match(body, /From round 2 of a plan PR, your task names the head that the last round reviewed/);
+  assert.match(body, /Read `git diff <that head>\.\.HEAD` first, then the open findings/);
+  assert.match(body, /at most 20 tool calls in all/);
+  assert.match(body, /When the calls are used up, stop reading and name in the summary the parts you did not read again/);
+  assert.match(body, /only when a builder would build the wrong thing or could not meet an Acceptance line/);
+  assert.match(body, /When the diff fails.*review the whole plan as in round 1 and say in the summary that the diff could not be read/);
+});
+
+test('reviewer ranks a change outside the version number, release text and manifest of a release PR as a blocker', () => {
+  assert.match(body, /## Release PRs/);
+  assert.match(body, /A change that is not a version number, release text or the manifest is a blocker/);
+});

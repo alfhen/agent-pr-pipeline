@@ -91,9 +91,26 @@ def nitItem: itemHead(false) + "\\s*(?:(?!<!-- ai-agent-prompt:start -->|<!-- cr
   + "<!-- cr-comment:v1:[0-9a-f]+ -->\\s*(?:_Source: [^_\\n]+_\\s*)?";
 def nitFile: "<details>\\s*<summary>[^<\\n]+?: [0-9]+</summary><blockquote>\\s*<dl>\\s*<dd>\\s*<br>\\s*(?:" + nitItem + ")+</dd>\\s*</dl>\\s*</blockquote></details>\\s*";
 def nitBlk($title): "<details>\\s*<summary>\\s*" + pic + $title + "</summary><blockquote>\\s*<dl>\\s*<dd>\\s*<br>\\s*(?:" + nitFile + ")+</dd>\\s*</dl>\\s*</blockquote></details>\\s*";
+def infoRe: "(?:<h6>\\s*<details>\\s*<summary>\\s*" + pic + "Review info</summary>\\s*<dl>\\s*<dd>\\s*<br>\\s*" + runCfg + "\\s*" + commitsBlk + "\\s*" + filesBlk + "\\s*(?:" + noRevBlk + "\\s*)?(?:" + availLine + ")?</dd>\\s*</dl>\\s*</details>\\s*</h6>\\s*)?\\z";
+def checkboxRe: "(?:---\\s*)?(?:- \\[[ x]\\]\\s*(?:Fix comments: Fix CodeRabbit comments on this PR|Ask CodeRabbit to fix comments on this review)\\s*)?";
 def topRe: "\\A\\s*(?:\\*\\*Actionable comments posted: (?<n>[0-9]+)\\*\\*\\s*)?(?<out>" + outBlk + ")?(?<nit>" + nitBlk("Nitpick comments: (?<nn>[0-9]+)") + ")?(?<add>" + nitBlk("Additional comments: (?<an>[0-9]+)") + ")?"
-  + "(?:---\\s*)?(?:- \\[[ x]\\]\\s*(?:Fix comments: Fix CodeRabbit comments on this PR|Ask CodeRabbit to fix comments on this review)\\s*)?(?:" + blk("Prompt to fix all issues"; oneFence) + "\\s*)?"
-  + "(?:<h6>\\s*<details>\\s*<summary>\\s*" + pic + "Review info</summary>\\s*<dl>\\s*<dd>\\s*<br>\\s*" + runCfg + "\\s*" + commitsBlk + "\\s*" + filesBlk + "\\s*(?:" + noRevBlk + "\\s*)?(?:" + availLine + ")?</dd>\\s*</dl>\\s*</details>\\s*</h6>\\s*)?\\z";
+  + checkboxRe + "(?:" + blk("Prompt to fix all issues"; oneFence) + "\\s*)?" + infoRe;
+# The new layout of CodeRabbit (first seen 2026-12-02). Its two frame comments are not cut with the others: they are read here, each
+# in its exact form and at its place, so a changed form or a second one is text that is left. The badge of a rank is a picture whose
+# img alt is the rank word. Every part that this layout adds is as strict as the old parts.
+def badgeRe($named): "<picture>(?:<source media=\"[^\"]*\" srcset=\"https://[^\"\\s>]+\" />\\s*)*<img width=\"[0-9]+\" height=\"[0-9]+\" alt=\""
+  + (if $named then "(?<a>[A-Za-z]+)" else "[A-Za-z]+" end) + "\" src=\"https://[^\"\\s>]+\" /></picture>";
+def clBadgeRe($named): "<sub>" + badgeRe($named) + "</sub> " + (if $named then "(?<k>[0-9]+)" else "[0-9]+" end);
+def clRe: "\\*\\*(?<n>[0-9]+) actionable comments? inline\\*\\* · (?<cl>" + clBadgeRe(false) + "(?:(?: · | )" + clBadgeRe(false) + ")*)(?<mk>(?:\\s*<!-- actionable-inline:[0-9a-f]{64} -->)+)\\s*";
+def outNewHead($named): "<details>\\s*<summary>\\s*<sub>" + badgeRe($named) + "</sub>\\s*<strong>" + (if $named then "(?<t>[^<\\n]+?)" else "[^<\\n]+?" end)
+  + "</strong></summary>\\s*<div><code>" + (if $named then "(?<p>[^<\\n]+?)" else "[^<\\n]+?" end) + "</code>, lines? <code>[0-9]+(?:-[0-9]+)?</code>(?: · <strong>[^<\\n]+</strong>)*</div>\\s*";
+def outNewItem: outNewHead(false) + "<div>(?:(?!</div>|<!-- )[\\s\\S])*</div>\\s*"
+  + "(?:<!-- ai-agent-prompt:start -->\\s*" + blk("Prompt to fix issue"; oneFence) + "\\s*<!-- ai-agent-prompt:end -->\\s*)?"
+  + "<!-- cr-comment:v1:[0-9a-f]+ -->\\s*</details>\\s*";
+def outNewSec: "### Outside the diff \\((?<oc>[0-9]+)\\)\\s*(?:" + outNewItem + ")+";
+def pmBodyRe: "\\*\\*Failed pre-merge checks \\((?<pn>[0-9]+)\\)\\*\\*\\s*(?<pi>(?:- `[A-Za-z][A-Za-z -]* check`\\s*)+)";
+def topReNew: "\\A\\s*(?:<!-- actionable-findings-layout:v1 -->\\s*)?(?:" + clRe + ")?(?<out>" + outNewSec + ")?"
+  + checkboxRe + "(?:" + pmBodyRe + ")?(?:" + blk("Prompt to fix all issues"; "```\\n(?<f>(?:(?!```)[\\s\\S])*)\\n```\\s*") + "\\s*)?" + infoRe;
 # The items of a nitpick block that topRe matched: the path of the file group, the rank word and the title of each, and whether the
 # count of every file group and of the block fits.
 # An Additional comments group prints its path with the line range of the finding (run-wave.js-1027-1027); $strip cuts it.
@@ -114,20 +131,36 @@ def outParse($out; $total):
   [$out | gsub("<!-- ai-agent-prompt:start -->[\\s\\S]*?<!-- ai-agent-prompt:end -->"; "") | gsub("```[\\s\\S]*?```"; "")
     | capture(outHead(true); "g") | {path: .p, w: (if .sw | isRankMinor then .w else .sw end), t}] as $items
   | {items: $items, countsFit: (($items | length) == $total)};
+def outNewParse($out; $total):
+  [$out | gsub("<!-- ai-agent-prompt:start -->[\\s\\S]*?<!-- ai-agent-prompt:end -->"; "") | gsub("```[\\s\\S]*?```"; "")
+    | capture(outNewHead(true); "g") | {path: .p, w: .a, t}] as $items
+  | {items: $items, countsFit: (($items | length) == $total)};
 # The "> " of every line of the quoted block "[!CAUTION]" is cut, so its frame is read as the frame of the rest of the body. Only that block is cut. The block can start the body, since a body with no count line has nothing before it.
 def unquote:
   (capture("\\A(?<pre>[\\s\\S]*?)(?<q>(?:\\A|\\n)> \\[!CAUTION\\](?:\\n>[^\\n]*)*)(?<post>[\\s\\S]*)\\z") // null) as $c
   | if $c == null then . else $c.pre + ($c.q | gsub("(?<nl>\\A|\\n)> ?"; .nl)) + $c.post end;
 # The count of a body that is the frame and nothing else, or null. Each part of the frame can be absent. The text inside the fence
-# of the prompt block is not read, except for a body with no count line: ruleA reads that fence through preMerge, so a review that
+# of the prompt block is not read in the old layout, except for a body with no count line: ruleA reads that fence through preMerge, so a review that
 # holds only failed pre-merge checks can clear. A body with a nitpick block and no count line has the nitpick block read as well.
 def parseBody:
-  ([unquote | capture(topRe)] | first) as $m
-  | if ($m == null or (test("\\S") | not)) or ($m.items != null and ([$m.items | scan("\\* `")] | length) != ($m.fc | tonumber))
-      or ($m.nitems != null and ([$m.nitems | scan("\\* ")] | length) != ($m.nc | tonumber)) then null
-    else {n: (if $m.n == null then null else $m.n | tonumber end), nit: (if $m.nn == null then null else nitParse($m.nit; $m.nn | tonumber; false) end),
-      out: (if $m.oc == null then null else outParse($m.out; $m.oc | tonumber) end),
-      add: (if $m.an == null then null else nitParse($m.add; $m.an | tonumber; true) end)} end;
+  unquote as $u
+  | ([$u | capture(topRe)] | first) as $m
+  | if $m != null then
+      if (($u | test("\\S")) | not) or ($m.items != null and ([$m.items | scan("\\* `")] | length) != ($m.fc | tonumber))
+        or ($m.nitems != null and ([$m.nitems | scan("\\* ")] | length) != ($m.nc | tonumber)) then null
+      else {n: (if $m.n == null then null else $m.n | tonumber end), nit: (if $m.nn == null then null else nitParse($m.nit; $m.nn | tonumber; false) end),
+        out: (if $m.oc == null then null else outParse($m.out; $m.oc | tonumber) end),
+        add: (if $m.an == null then null else nitParse($m.add; $m.an | tonumber; true) end)} end
+    else
+      ([$u | capture(topReNew)] | first) as $w
+      | if $w == null or (($u | test("\\S")) | not) or ($w.items != null and ([$w.items | scan("\\* `")] | length) != ($w.fc | tonumber))
+          or ($w.nitems != null and ([$w.nitems | scan("\\* ")] | length) != ($w.nc | tonumber)) then null
+        else {nl: true, n: (if $w.n == null then null else $w.n | tonumber end), nit: null, add: null,
+          marks: (if $w.mk == null then null else [$w.mk | scan("<!-- actionable-inline:")] | length end),
+          badges: (if $w.cl == null then null else [$w.cl | capture("<sub>" + badgeRe(true) + "</sub> (?<k>[0-9]+)"; "g") | {a, k: (.k | tonumber)}] end),
+          out: (if $w.oc == null then null else outNewParse($w.out; $w.oc | tonumber) end),
+          pm: (if $w.pn == null then null else {n: ($w.pn | tonumber), names: [$w.pi | scan("- `([A-Za-z][A-Za-z -]* check)`") | .[0]]} end),
+          fence: $w.f} end end;
 # The lines of the answer comment of the user for the head that are an answer line of a nitpick item: they start with #N or with
 # "Note, not filed:". The marker is the one bot-status.sh reads.
 def answerBodies: [$issue[] | objects | select($user != null and (.user | objects | .login) == $user and ((.body | strings) // "" | startswith("<!-- pipeline-bot-answer head=" + $in.head + " -->"))) | .body];
@@ -172,6 +205,30 @@ def preMerge:
       | if $h == [] then {kind: "none"}
         elif $h == ["Failed pre-merge checks:"] then (if $f | test(preFence) then {kind: "only"} else {kind: "none"} end)
         else {kind: "other", names: ($h | (index("Failed pre-merge checks:")) as $i | if $i == null then . else del(.[$i]) end | map(rtrimstr(":")))} end end;
+# The "- <Name> check:" items of the section "Failed pre-merge checks:" of a prompt fence, or null when it has no such section. The section
+# ends at the next heading-like line or "---". dup is true for a second section of that name.
+def fenceChecks:
+  split("\n") as $ls
+  | [range(0; $ls | length) | select($ls[.] == "Failed pre-merge checks:")] as $is
+  | if $is == [] then null
+    else ([range($is[0] + 1; $ls | length) | select($ls[.] == "---" or ($ls[.] | test("\\A" + preHead + "\\z")))] | first // ($ls | length)) as $end
+      | {names: [$ls[$is[0] + 1:$end][] | capture("\\A- (?<n>[A-Za-z][A-Za-z -]* check):\\z").n], dup: ($is | length) > 1} end;
+# The first problem of a body in the new layout that is not one of the generic tests of ruleA, or empty. A failed pre-merge check, in the
+# body block or in the fence, is never read without the listing of the review, and the body block must repeat the fence items.
+# The marker count against N is checked in ruleA, next to the other generic tests, because only that list is not limited to the first problem.
+def newLayoutProblem($id; $inlineN):
+  . as $p
+  | (if $p.fence == null then null else $p.fence | fenceChecks end) as $fc
+  | if $p.n == 0 then "review " + $id + " has a count line of 0, so its finding is in its text"
+    elif $p.badges != null and ([$p.badges[].k] | add) != $p.n then "review " + $id + " has a count line whose badge counts do not add up to " + ($p.n | tostring)
+    elif $p.badges != null and any($p.badges[]; .a | isRankMinor | not) then "review " + $id + " has a count line with a badge above Minor or with no rank"
+    elif ($p.pm != null or $fc != null) and (listedIds | index($id)) == null then "review " + $id + " has a failed pre-merge check and no pipeline-reviews line of a trusted answer comment for the head lists it"
+    elif $p.pm != null and ($fc == null or $fc.dup or $p.pm.n != ($p.pm.names | length) or $p.pm.names != $fc.names)
+      then "review " + $id + " has failed pre-merge checks in its body that differ from the items of its prompt block in number, name or order"
+    elif $p.pm == null and $fc != null then "review " + $id + " has failed pre-merge checks in its prompt block and none in its body"
+    elif $p.n == null and $p.out == null and $p.pm == null then "review " + $id + " has no count line (Actionable comments posted: N)"
+    elif $p.n == null and $inlineN > 0 then "review " + $id + " has a top-level inline comment and no count line, which rule A does not read together"
+    else empty end;
 # Problems of rule A for one review of the bot on the head: a list of texts, empty when the review passes. A review with an empty
 # body and only replies is the container GitHub makes for a reply of the bot, and it has no problem.
 def ruleA($rv):
@@ -182,6 +239,7 @@ def ruleA($rv):
   | ($rv.id | tostring) as $id
   | [
       (if $nonEmpty and $p == null then "review " + $id + " has text outside the frame of a review, which rule A does not read"
+        elif $p != null and $p.nl then ($p | newLayoutProblem($id; $inline | length))
         elif $nonEmpty and ($body | test("Actionable comments posted: [0-9]+") | not) and ($body | test("Nitpick comments: [0-9]+</summary>") | not) then
           ($body | preMerge) as $pm
           | ("review " + $id + " has no count line (Actionable comments posted: N)") as $plain
@@ -197,6 +255,7 @@ def ruleA($rv):
         else empty end),
       (if $p != null and $p.n == null and $p.nit != null and ($inline | length) > 0 then "review " + $id + " has a nitpick block and an inline comment, which rule A does not read together" else empty end),
       (if $p != null and $p.n != null and $p.n != ($inline | length) then "review " + $id + " says " + ($p.n | tostring) + " inline comments and has " + ($inline | length | tostring) else empty end),
+      (if $p != null and $p.marks != null and $p.marks != $p.n then "review " + $id + " has text outside the frame of a review, which rule A does not read" else empty end),
       (if ($nonEmpty | not) and ($inline | length) > 0 then "review " + $id + " has an empty body and a top-level inline comment" else empty end),
       (if any($inline[]; (.body // "" | rankOf) as $w | ($w == null or ($w | isRankMinor | not))) then "review " + $id + " has an inline comment above Minor or with no rank" else empty end),
       (if any($inline[] | . as $t | select(any($comments[]; .in_reply_to_id == $t.id and $user != null and .user.login == $user and (.body // "" | answerLine)) | not); true)
