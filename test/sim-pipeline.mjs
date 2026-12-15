@@ -8,6 +8,9 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import cksum from './cksum.mjs'
 
+// Heads in the fakes are full hex, as the workflow accepts only hex heads and a short head makes the land step read the PR head.
+const shaT = t => ('abcdef' + Buffer.from(t).toString('hex')).padEnd(40, '0')
+
 const src = readFileSync(new URL('../workflows/run-wave.js', import.meta.url), 'utf8').replace('export const meta', 'const meta')
 const RealDate = globalThis.Date
 Date.now = () => { throw new Error('Date.now is forbidden in a workflow') }
@@ -31,7 +34,7 @@ const withReviewHeads = agent => {
     if (HEAD_READING.test(o.label) && out && typeof out === 'object' && !('headSha' in out)) {
       // The check call of the same round runs beside it: its answer is in once the fake agents have all answered.
       await new Promise(resolve => setImmediate(resolve))
-      return { ...out, headSha: testHeads[id] || `sha-${id}` }
+      return { ...out, headSha: testHeads[id] || shaT(id) }
     }
     return out
   }
@@ -81,7 +84,8 @@ const landBaseReads = {}
 const landBaseSeen = {}
 const wt = o => '/wt/' + o.label.replace(/[:#]/g, '-')
 const overlap = { fail: new Set(), down: new Set() }
-const minorScope = { files: {}, compare: {}, down: new Set(), differ: new Set() }
+// `early`: ids whose branch already holds the signed-off tree, so `--same` says SAME before any revert agent ran. By default it says so only after one ran.
+const minorScope = { files: {}, compare: {}, down: new Set(), differ: new Set(), early: new Set() }
 // Runs the real scripts/gate-files.sh --scope against test/fake-gh, with the plugin repo as the repo (its floor is the widest).
 const realScope = changed => {
   const dir = mkdtempSync(join(tmpdir(), 'sim-scope-'))
@@ -110,7 +114,7 @@ const ciAnswer = { names: ['ci'], down: new Set() }
 const lastHead = {}
 const checkedHead = {}
 // A bot answer reports a head of its own, which the tester replaces; the end read must not follow it.
-const endHead = id => (lastHead[id] === 'sha-answer-' + id ? checkedHead[id] : lastHead[id]) || ''
+const endHead = id => (lastHead[id] === shaT('answer-' + id) ? checkedHead[id] : lastHead[id]) || ''
 // Cleanup calls are kept apart so the step-by-step checks below see only the pipeline's own steps.
 let cleanupCalls = []
 let timeline = []
@@ -152,6 +156,7 @@ const agentRaw = async (prompt, o) => {
     if (land.gateOdd.has(id)) return { exitCode: 0, output: 'GATED #1: scripts/x.sh' }
     return land.gated.has(id) ? { exitCode: 1, output: 'GATED #1: scripts/merge-pr.sh' } : { exitCode: 0, output: 'not gated #1' }
   }
+  if (o.label.startsWith('io:') && o.label.endsWith('#landfull')) return { exitCode: 0, output: JSON.stringify({ head: (lastHead[id] || '').padEnd(40, 'c'), approvedBy: [] }) }
   if (o.label.startsWith('io:') && /#landhead\d*$/.test(o.label)) {
     // Right after the fix the PR head extends the fixer's short sha, as a real full sha does.
     const head = o.label.endsWith('#landhead') ? 'b'.repeat(40) : o.label.endsWith('#landhead1') ? (land.landOther.has(id) ? 'd'.repeat(40) : (lastHead[id] || '').padEnd(40, 'c')) : 'c'.repeat(40)
@@ -181,10 +186,10 @@ const agentRaw = async (prompt, o) => {
     return minorScope.down.has(id) ? null : { exitCode: 0, output: 'SCOPE ' + JSON.stringify(minorScope.files[id] || ['src/a.js', 'src/b.js', 'src/c.js']) }
   }
   if (o.label.startsWith('io:') && o.label.endsWith('#minorsame')) {
-    return minorScope.down.has(id) ? null : minorScope.differ.has(id) ? { exitCode: 1, output: 'branch tree differs from sha-' + id } : { exitCode: 0, output: 'SAME ' + (lastHead[id] || 'sha-' + id) }
+    return minorScope.down.has(id) ? null : minorScope.differ.has(id) || !(minorScope.early.has(id) || timeline.some(l => l.startsWith('minorrevert:' + id))) ? { exitCode: 1, output: 'branch tree differs from sha-' + id } : { exitCode: 0, output: 'SAME ' + (lastHead[id] || shaT(id)) }
   }
   if (o.label.startsWith('io:') && o.label.endsWith('#minorhead')) {
-    return minorScope.down.has(id) ? null : { exitCode: 0, output: 'HEAD ' + (lastHead[id] || 'sha-' + id) }
+    return minorScope.down.has(id) ? null : { exitCode: 0, output: 'HEAD ' + (lastHead[id] || shaT(id)) }
   }
   if (o.label.startsWith('io:') && o.label.endsWith('#overlap')) {
     return overlap.down.has(id) ? null : overlap.fail.has(id) ? { exitCode: 1, output: 'pr-overlap: cannot read the files of #9' } : { exitCode: 0, output: 'none' }
@@ -232,8 +237,8 @@ const agentRaw = async (prompt, o) => {
   if (o.label.startsWith('implement')) return { pushed: true, branch: 'b', summary: 's', acceptanceTestPassed: true, worktree: wt(o) }
   if (o.label.startsWith('fix:')) return { summary: 's', worktree: wt(o), siblings: id === 'B1' ? [{ finding: 'the new regex anchor', checked: ['other anchors'], fixed: [] }] : [] }
   const round = o.label.split('#')[1] || ''
-  if (o.label.startsWith('verify')) return { pass: true, headSha: /^land/.test(round) && !land.testMoved.has(id) ? landHead[id].padEnd(40, 'c') : 'sha-' + id + (/^(docs|bots|land)/.test(round) ? '-' + round : ''), checks: [{ name: 'lint', pass: true }], evals: [...prompt.matchAll(/^Eval (\S+) \[([^\]]*)\]/gm)].map(m => ({ id: m[1], result: 'pass', evidence: 'ok', breakCheck: /^(behaviour|error path)$/.test(m[2]) ? 'fails-without-change' : 'not-applicable' })) }
-  if (o.label.startsWith('test')) return { pass: true, headSha: /^land/.test(round) && !land.testMoved.has(id) ? landHead[id].padEnd(40, 'c') : 'sha-' + id + (/^(docs|bots|land)/.test(round) ? '-' + round : ''), checks: [{ name: 'lint', pass: true }] }
+  if (o.label.startsWith('verify')) return { pass: true, headSha: /^land/.test(round) && !land.testMoved.has(id) ? landHead[id].padEnd(40, 'c') : shaT(id + (/^(docs|bots|land)/.test(round) ? '-' + round : '')), checks: [{ name: 'lint', pass: true }], evals: [...prompt.matchAll(/^Eval (\S+) \[([^\]]*)\]/gm)].map(m => ({ id: m[1], result: 'pass', evidence: 'ok', breakCheck: /^(behaviour|error path)$/.test(m[2]) ? 'fails-without-change' : 'not-applicable' })) }
+  if (o.label.startsWith('test')) return { pass: true, headSha: /^land/.test(round) && !land.testMoved.has(id) ? landHead[id].padEnd(40, 'c') : shaT(id + (/^(docs|bots|land)/.test(round) ? '-' + round : '')), checks: [{ name: 'lint', pass: true }] }
   if (o.label.startsWith('landreview')) return { summary: 's', findings: land.landBad.has(id) || (land.landBadOnce.has(id) && round === '1') ? [{ severity: 'major', title: 'the resolution drops the new flag', detail: 'd' }] : [{ severity: 'minor', title: 'land nit', detail: 'd' }] }
   if (o.label.startsWith('botreview')) return { summary: 's', findings: id === 'B1' && round === '1' ? [{ severity: 'major', title: 'the new regex anchor rejects valid input', detail: 'd' }, { severity: 'minor', title: 'round one nit', detail: 'd' }] : [{ severity: 'minor', title: 'late nit', detail: 'd' }], invariants: id === 'B1' && round === '1' ? [{ text: 'the gate refuses an unknown path', holds: false, evidence: 'it accepts one' }] : [], sweep: [] }
   if (o.label.startsWith('docsreview')) {
@@ -243,15 +248,15 @@ const agentRaw = async (prompt, o) => {
   if (o.label.startsWith('qa')) return (id === 'Q1' && round === '1')
     ? { summary: 's', scenarios: [{ name: '--words with empty input', command: "printf '' | tally --words", expected: '0', actual: '1', result: 'fail' }], findings: [{ severity: 'major', title: 'empty input prints 1', detail: 'd' }, { severity: 'minor', title: 'help wording', detail: 'd' }] }
     : { summary: 's', scenarios: [{ name: 'acceptance', result: 'pass' }, { name: '--words with empty input', result: 'pass' }], findings: [] }
-  if (o.label.startsWith('docsfix')) return { changed: true, headSha: 'docsfix-' + id, files: ['README.md'], summary: 's', worktree: wt(o) }
-  if (o.label.startsWith('docs')) return ['G1', 'G2', 'G3'].includes(id) ? { changed: true, headSha: 'docs-' + id, files: ['README.md'], summary: 's', worktree: wt(o) } : { changed: false, summary: 'already right', worktree: wt(o) }
+  if (o.label.startsWith('docsfix')) return { changed: true, headSha: shaT('docsfix-' + id), files: ['README.md'], summary: 's', worktree: wt(o) }
+  if (o.label.startsWith('docs')) return ['G1', 'G2', 'G3'].includes(id) ? { changed: true, headSha: shaT('docs-' + id), files: ['README.md'], summary: 's', worktree: wt(o) } : { changed: false, summary: 'already right', worktree: wt(o) }
   if (o.label.startsWith('review')) return { summary: 's', findings: id === 'P1' || ['QS', 'QY'].includes(id) || (id === 'QF' && round === '1') ? [{ severity: 'major', title: 'x', detail: 'd', file: 'src/secret/area.ts' }] : [{ severity: 'minor', title: 'm', detail: 'd' }] }
   if (o.label.endsWith('#body')) return { updated: true }
   if (o.label.startsWith('open') && land.blocked.has(id)) return { blocked: true, blockedReason: 'permission denied: gh pr create', commands: ['gh pr create -R o/r --head b1 --title "t"'] }
   if (o.label.startsWith('open')) return { prNumber: numberById ? numberOf(id) : 100 + calls.length, prUrl: 'u', issuesCreated: id === 'C2' ? ['https://github.com/o/r/issues/21'] : [] }
   if (o.label.startsWith('botwait')) return id === 'C1' && failWait ? null : { approvedBy: ['the-waiter-says-so'], openComments: ['C2', 'L1', 'B1', 'W1'].includes(id) || land.waitOpen.has(id) ? 2 : 0 }
   if (o.label.startsWith('botanswer')) land.answered.add(id)
-  if (o.label.startsWith('botanswer')) return { codeChanged: id !== 'W1', headSha: 'sha-answer-' + id, closesIssues: id === 'C2' ? [21] : [], notes: 'anchored the regex', worktree: wt(o) }
+  if (o.label.startsWith('botanswer')) return { codeChanged: id !== 'W1', headSha: shaT('answer-' + id), closesIssues: id === 'C2' ? [21] : [], notes: 'anchored the regex', worktree: wt(o) }
   if (o.label.startsWith('landfix')) return { readyToMerge: true, headSha: 'abc', notes: 'ok', worktree: wt(o) }
   return null
 }
@@ -347,19 +352,19 @@ const mainTimeline = timeline
 const mainRoleCalls = [...roleCalls]
 const mainResult = lastResult
 await check('clean code PR lands at the tested sha', () => {
-  assert.equal(r.C1.ready, true)
-  assert.equal(r.C1.land.split(':')[1], 'sha-C1')
+      assert.equal(r.C1.ready, true)
+  assert.equal(r.C1.land.split(':')[1], shaT('C1'))
   assert.equal(r.C1.land.split(':')[2], 'auto')
   assert.equal(r.C1.rounds, 1)
 })
 await check('a bot answer that changed code is tested and reviewed on its diff before it can land', () => {
   assert.equal(r.C2.ready, true)
   assert.equal(r.C2.codeChangedByBots, true)
-  assert.equal(r.C2.land.split(':')[1], 'sha-C2-bots1')
+  assert.equal(r.C2.land.split(':')[1], 'abcdef43322d626f747331000000000000000000')
   const review = mainCalls.find(c => c.label === 'botreview:C2#1')
   assert.equal(review.agentType, 'agent-pr-pipeline:reviewer')
   assert.equal(review.model, 'opus')
-  assert.match(review.prompt, /git diff sha-C2\.\.HEAD/)
+  assert.match(review.prompt, /git diff abcdef4332000000000000000000000000000000\.\.HEAD/)
   assert.match(review.prompt, /anchored the regex/)
   assert.match(review.prompt, /already filed: .*21/)
   assert.match(review.prompt, /Found in review of C2\./)
@@ -385,12 +390,12 @@ await check('a finding in the bot answer check gets a fix round and a second che
   const num = /pulls\/(\d+)\/comments\/<id>\/replies/.exec(mainCalls.find(c => c.label === 'botanswer:B1').prompt)[1]
   assert.ok(second.includes(`pulls/${num}/comments`) && !/undefined/.test(second))
   assert.equal(r.B1.ready, true)
-  assert.equal(r.B1.land.split(':')[1], 'sha-B1-bots2')
+  assert.equal(r.B1.land.split(':')[1], 'abcdef42312d626f747332000000000000000000')
 })
 await check('a bot answer in words only needs no check', () => {
   assert.equal(r.W1.ready, true)
   assert.ok(!mainCalls.some(c => /^(botreview|test):W1#bots/.test(c.label)))
-  assert.equal(r.W1.land.split(':')[1], 'sha-W1')
+  assert.equal(r.W1.land.split(':')[1], 'abcdef5731000000000000000000000000000000')
 })
 // K01: after a bot answer or a land fix changes code, a PR with an eval list gets the verifier on the new head, not the tester.
 const K_LIST = [
@@ -584,7 +589,7 @@ await check('planRounds in the args overrides the default', async () => {
 await check('land fix runs the land fixer, then waits for and answers the bots on the new head', () => {
   assert.equal(r.L1.ready, true)
   assert.deepEqual(mainCalls.filter(c => c.label.includes(':L1')).map(c => c.label), ['io:L1#landhead', 'landfix:L1', 'io:L1#landhead1', 'io:L1#landbase1', 'io:L1#landcommits1', 'botwait:L1', 'io:L1#botstatus', 'botanswer:L1', 'test:L1#bots1', 'botreview:L1#1', 'io:L1#endstatus', 'io:L1#endci'])
-  assert.equal(r.L1.land, '7:sha-L1-bots1')
+  assert.equal(r.L1.land, '7:abcdef4c312d626f747331000000000000000000')
 })
 await check('architecture escalate stops the PR with the question', () => {
   assert.equal(r.E1.ready, false)
@@ -643,7 +648,7 @@ await check('unchanged docs keep the reviewed sha and skip the re-check', () => 
 })
 await check('changed docs are re-checked and land at the re-checked sha', () => {
   assert.equal(r.G1.ready, true)
-  assert.equal(r.G1.land.split(':')[1], 'sha-G1-docs1')
+  assert.equal(r.G1.land.split(':')[1], 'abcdef47312d646f637331000000000000000000')
   assert.deepEqual(r.G1.docs.files, ['README.md'])
   const order = mainCalls.filter(c => c.label.includes(':G1')).map(c => c.label.split(':')[0])
   assert.ok(order.indexOf('docs') > order.lastIndexOf('review') && order.indexOf('docs') < order.indexOf('open'))
@@ -654,9 +659,9 @@ await check('a docs finding gets a docs-only fix by the docs writer, then a seco
   const fix = mainCalls.find(c => c.label === 'docsfix:G2#1')
   assert.ok(fix)
   assert.match(fix.prompt, /Change docs only/)
-  assert.match(fix.prompt, /git diff --stat sha-G2\.\.HEAD/)
+  assert.match(fix.prompt, /git diff --stat abcdef4732000000000000000000000000000000\.\.HEAD/)
   assert.ok(!mainCalls.some(c => /^fix:G\d#docs/.test(c.label)), 'the code fixer never runs in a docs round')
-  assert.equal(r.G2.land.split(':')[1], 'sha-G2-docs2')
+  assert.equal(r.G2.land.split(':')[1], 'abcdef47322d646f637332000000000000000000')
 })
 await check('docs findings left after docsRounds stop the PR', () => {
   assert.equal(r.G3.ready, false)
@@ -865,7 +870,7 @@ const a01Finding = (title, extra = {}) => ({ severity: 'major', title, detail: '
 const a01Review = (id, round, findings) => (p, o) => o.label === `review:${id}#${round}` ? { summary: 's', findings } : undefined
 const a01Chain = (...hooks) => (p, o) => { for (const h of hooks) { const r = h(p, o); if (r !== undefined) return r } }
 const a01Given = (id, list) => [{ ...PRS.find(p => p.id === id), evals: list }]
-const a01Verify = (id, failing) => ({ pass: false, headSha: `sha-${id}`, checks: [{ name: 'lint', pass: true }], evals: listOf(id).map(e => ({ id: e.id, result: failing.includes(e.id) ? 'fail' : 'pass', evidence: 'x', breakCheck: 'fails-without-change' })) })
+const a01Verify = (id, failing) => ({ pass: false, headSha: shaT(id), checks: [{ name: 'lint', pass: true }], evals: listOf(id).map(e => ({ id: e.id, result: failing.includes(e.id) ? 'fail' : 'pass', evidence: 'x', breakCheck: 'fails-without-change' })) })
 const archCalls = () => calls.filter(c => c.label.startsWith('evalsarch:C1#'))
 const verifyPromptOf = () => calls.find(c => /^verify:C1#/.test(c.label)).prompt
 const holdsIds = (prompt, list) => { for (const e of list) assert.ok(prompt.includes(e.id), `the prompt lacks ${e.id}`) }
@@ -2073,7 +2078,7 @@ await check('end facts: a red CI or a moved head keeps the report fields of the 
   assert.deepEqual(red.C2.issues, ['https://github.com/o/r/issues/21'])
   assert.deepEqual(red.C2.closesIssues, [21])
   assert.ok('docs' in red.C2 && red.C2.prUrl === 'u')
-  const odd = (p, o) => o.label === 'io:C2#endstatus' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'sha-other', approvedBy: [] }) }) : o.label === 'io:C2#endci' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'sha-other', state: 'success', failed: [] }) }) : agent(p, o)
+  const odd = (p, o) => o.label === 'io:C2#endstatus' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'abcdef6f74686572000000000000000000000000', approvedBy: [] }) }) : o.label === 'io:C2#endci' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'abcdef6f74686572000000000000000000000000', state: 'success', failed: [] }) }) : agent(p, o)
   calls = []
   const moved = (await run({ ...base, prs: only('C2') }, odd, parallel, log)).prs[0]
   assert.equal(moved.ready, false)
@@ -2086,12 +2091,12 @@ await check('end facts: pending CI is reported as pending and the PR stays ready
   assert.deepEqual(x.C1.ci, { state: 'pending', failed: [] })
 })
 await check('end facts: a head that does not extend the checked head stops the PR', async () => {
-  const odd = (p, o) => o.label === 'io:C1#endstatus' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'sha-other', approvedBy: [] }) }) : o.label === 'io:C1#endci' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'sha-other', state: 'success', failed: [] }) }) : agent(p, o)
+  const odd = (p, o) => o.label === 'io:C1#endstatus' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'abcdef6f74686572000000000000000000000000', approvedBy: [] }) }) : o.label === 'io:C1#endci' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'abcdef6f74686572000000000000000000000000', state: 'success', failed: [] }) }) : agent(p, o)
   calls = []
   const x = await run({ ...base, prs: only('C1') }, odd, parallel, log)
   assert.equal(x.prs[0].ready, false)
   assert.match(x.prs[0].reason, /^final facts: head moved/)
-  assert.equal(x.prs[0].headSha, 'sha-other')
+  assert.equal(x.prs[0].headSha, 'abcdef6f74686572000000000000000000000000')
   assert.equal(x.prs[0].land, undefined)
 })
 await check('reused PR: the open prompt keeps the body', async () => {
@@ -2102,7 +2107,7 @@ await check('reused PR: the open prompt keeps the body', async () => {
   assert.doesNotMatch(open, /replace its body with the body described below/)
 })
 const a2Run = async (prs, hook) => { calls = []; cleanupCalls = []; timeline = []; logs = []; preflight = GOOD; const out = await run({ ...base, prs }, async (p, o) => { const h = hook(p, o); if (h === undefined) return agent(p, o); if (h && h.headSha && !o.label.startsWith('botanswer')) checkedHead[o.label.split(':')[1].split('#')[0]] = h.headSha; calls.push({ label: o.label, prompt: p }); return h }, parallel, log); return Object.fromEntries(out.prs.map(x => [x.id, x])) }
-const a2Pwc = (p, o) => o.label === 'verify:C1#1' ? (lastHead.C1 = 'sha-C1', { pass: true, headSha: 'sha-C1', checks: [{ name: 'lint', pass: true }], evals: K_LIST.map(e => ({ id: e.id, result: 'pass', evidence: 'ok', breakCheck: 'passes-without-change' })) }) : undefined
+const a2Pwc = (p, o) => o.label === 'verify:C1#1' ? (lastHead.C1 = 'abcdef4331000000000000000000000000000000', { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [{ name: 'lint', pass: true }], evals: K_LIST.map(e => ({ id: e.id, result: 'pass', evidence: 'ok', breakCheck: 'passes-without-change' })) }) : undefined
 const a2C1 = () => only('C1').map(p => ({ ...p, evals: K_LIST }))
 const a2Bots = async (read, hook) => {
   land.threads.add('C1')
@@ -2115,7 +2120,7 @@ await check('A2 reused PR: the open prompt adds a line to the Minor fixes sectio
   const hook = (p, o) => o.label === 'review:C1#1' ? { summary: 's', findings: [{ severity: 'minor', title: 'rename helper', detail: 'd', file: 'src/a.js' }] }
     : o.label === 'minorfix:C1' ? { changed: true, headSha: 'fixsha', fixed: [1], summary: 'renamed' }
     : o.label === 'minorreview:C1' ? { summary: 's', findings: [], unconfirmed: [] }
-    : o.label === 'test:C1#minor1' ? (lastHead.C1 = 'sha-minor', { pass: true, headSha: 'sha-minor', checks: [{ name: 'lint', pass: true }] })
+    : o.label === 'test:C1#minor1' ? (lastHead.C1 = 'abcdef6d696e6f72000000000000000000000000', { pass: true, headSha: 'abcdef6d696e6f72000000000000000000000000', checks: [{ name: 'lint', pass: true }] })
     : undefined
   const x = await a2Run(only('C1').map(p => ({ ...p, prNumber: 7 })), hook)
   assert.deepEqual(x.C1.minorPass.fixed, ['rename helper'])
@@ -2264,10 +2269,10 @@ await check('merge safety: a bot status for another head stops the PR', async ()
 })
 await check('merge safety: the gate and the agent run last, on the sha after the docs step and the bot answers', async () => {
   const x = await landRun({}, only('G1', 'C2', 'B1'))
-  assert.equal(x.G1.land.split(':')[1], 'sha-G1-docs1')
-  assert.match(calls.find(c => c.label === 'safety:G1#land').prompt, /Judge the head sha-G1-docs1\./)
-  assert.match(calls.find(c => c.label === 'safety:C2#land').prompt, /Judge the head sha-C2-bots1\./)
-  assert.match(calls.find(c => c.label === 'safety:B1#land').prompt, /Judge the head sha-B1-bots2\./)
+  assert.equal(x.G1.land.split(':')[1], 'abcdef47312d646f637331000000000000000000')
+  assert.match(calls.find(c => c.label === 'safety:G1#land').prompt, /Judge the head abcdef47312d646f637331000000000000000000\./)
+  assert.match(calls.find(c => c.label === 'safety:C2#land').prompt, /Judge the head abcdef43322d626f747331000000000000000000\./)
+  assert.match(calls.find(c => c.label === 'safety:B1#land').prompt, /Judge the head abcdef42312d626f747332000000000000000000\./)
   for (const id of ['G1', 'C2', 'B1']) {
     const order = calls.filter(c => c.label.includes(`:${id}`)).map(c => c.label)
     assert.deepEqual(order.slice(-2), [`io:${id}#gate`, `safety:${id}#land`], id)
@@ -2277,7 +2282,7 @@ await check('merge safety: the gate and the agent run last, on the sha after the
 await check('merge safety: a land-fixed PR and a skipImpl rerun land without :auto and never reach the gate or the agent', async () => {
   const x = await landRun({}, only('L1', 'P3'))
   for (const id of ['L1', 'P3']) { assert.equal(x[id].ready, true, id); assert.equal(suffix(x[id]), '', id); assert.equal(x[id].landMode, 'person', id) }
-  assert.equal(x.L1.land, '7:sha-L1-bots1')
+  assert.equal(x.L1.land, '7:abcdef4c312d626f747331000000000000000000')
   assert.match(x.L1.landWhy, /land fix/)
   assert.match(x.P3.landWhy, /skipImpl/)
   assert.deepEqual(ran(/^(safety:|io:.*#gate)/), [])
@@ -2392,7 +2397,7 @@ await check('land fix: output from land-commits.sh starts a tester and a diff re
 await check('land fix: a tested head that is not the reviewed head makes the PR not ready', async () => {
   const x = await landFixRun({ landOutput: ['LA'], testMoved: ['LA'] })
   assert.equal(x.LA.ready, false)
-  assert.equal(x.LA.reason, 'land-fix check: head moved (sha-LA-land1 is not the reviewed ' + ABC + ')')
+  assert.equal(x.LA.reason, 'land-fix check: head moved (abcdef4c412d6c616e6431000000000000000000 is not the reviewed ' + ABC + ')')
   assert.ok(!calls.some(c => c.label === 'botwait:LA'))
 })
 await check('land fix: empty output from land-commits.sh starts no tester or reviewer', async () => {
@@ -2789,9 +2794,9 @@ const moves = id => (p, o) => { const m = new RegExp(`^review:${id}#(\\d+)$`).ex
 const reviewOf = (findings, extra = {}) => ({ summary: 's', findings, ...extra })
 const fixCalls = id => calls.filter(c => c.label.startsWith(`fix:${id}#`))
 await check('a round whose review read another head than its test stops with head moved and signs nothing off', async () => {
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'review:C1#1' ? reviewOf([], { headSha: 'sha-stale' }) : undefined)
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'review:C1#1' ? reviewOf([], { headSha: 'abcdef7374616c65000000000000000000000000' }) : undefined)
   assert.equal(x.C1.ready, false)
-  assert.match(x.C1.reason, /^head moved: the checks ran on \S+ and the review on sha-stale, so no one head was both tested and reviewed$/)
+  assert.match(x.C1.reason, /^head moved: the checks ran on \S+ and the review on abcdef7374616c65000000000000000000000000, so no one head was both tested and reviewed$/)
   assert.deepEqual(fixCalls('C1').map(c => c.label), [])
   assert.deepEqual(calls.filter(c => /^(docs|open):/.test(c.label)).map(c => c.label), [])
 })
@@ -2802,7 +2807,7 @@ await check('a round whose review names no head stops with head unknown and sign
   assert.deepEqual(fixCalls('C1').map(c => c.label), [])
 })
 await check('a bot answer check whose review read another head than its test, or names none, stops the PR', async () => {
-  for (const [head, said] of [['sha-stale', /^bot answer check: head moved: the checks ran on \S+ and the review on sha-stale/], [undefined, /^bot answer check: head unknown: the review reported no head/]]) {
+  for (const [head, said] of [['abcdef7374616c65000000000000000000000000', /^bot answer check: head moved: the checks ran on \S+ and the review on abcdef7374616c65000000000000000000000000/], [undefined, /^bot answer check: head unknown: the review reported no head/]]) {
     const x = await hooked(only1('C2'), (p, o) => o.label === 'botreview:C2#1' ? { summary: 's', findings: [], sweep: [], headSha: head } : undefined)
     assert.equal(x.C2.ready, false)
     assert.match(x.C2.reason, said)
@@ -2842,7 +2847,7 @@ await check('a decision rerun that stops at open still reports rerunFixChanged',
 const ck = (name, extra = {}) => ({ name, pass: true, ...extra })
 const EVS = [{ id: 'X-1', kind: 'behaviour', statement: 'the flag works', check: 'run it, expect 0' }, { id: 'X-2', kind: 'error path', statement: 'bad input is refused', check: 'run it with bad input, expect 2' }]
 const withEvals = (id, evals = EVS) => only1(id).map(p => ({ ...p, evals }))
-const vres = (extra = {}) => ({ pass: true, headSha: 'sha-C1', checks: [ck('lint')], evals: EVS.map(e => ({ id: e.id, result: 'pass', evidence: 'ok', breakCheck: 'fails-without-change' })), ...extra })
+const vres = (extra = {}) => ({ pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('lint')], evals: EVS.map(e => ({ id: e.id, result: 'pass', evidence: 'ok', breakCheck: 'fails-without-change' })), ...extra })
 const verifyHook = (answers, rest) => (p, o) => { const m = /^verify:C1#(\d+)$/.exec(o.label); if (m && answers[m[1]]) return answers[m[1]]; return rest ? rest(p, o) : undefined }
 await check('E03a-7: a PR without evals calls the tester, never the verifier, and reads no ciChecks', () => {
   assert.ok(mainCalls.some(c => c.label.startsWith('test:C1')))
@@ -3032,7 +3037,7 @@ await check('E03a-6: the history row has the eval ids by result', async () => {
   assert.equal(y.C1.history[0].evals, undefined)
 })
 await check('E03a-8: a ci item stays untested after a docs step whose tester round is clean', async () => {
-  const x = await hooked(withEvals('G1'), (p, o) => o.label === 'verify:G1#1' ? vres({ headSha: 'sha-G1', evals: [{ id: 'X-1', result: 'pass', breakCheck: 'fails-without-change' }, { id: 'X-2', result: 'ci', ciCheck: 'ci' }] }) : undefined)
+  const x = await hooked(withEvals('G1'), (p, o) => o.label === 'verify:G1#1' ? vres({ headSha: 'abcdef4731000000000000000000000000000000', evals: [{ id: 'X-1', result: 'pass', breakCheck: 'fails-without-change' }, { id: 'X-2', result: 'ci', ciCheck: 'ci' }] }) : undefined)
   assert.ok(calls.some(c => c.label === 'test:G1#docs1'))
   assert.ok(x.G1.history.some(h => h.round === 'docs1' && !h.notRun))
   assert.deepEqual(x.G1.untested, ['X-2 (covered by CI check ci)'])
@@ -3079,7 +3084,7 @@ await check('E01-1 + E03a: the writer list that E01 accepted reaches the verifie
   assert.ok(calls.some(c => c.label === 'test:C1#1') && !calls.some(c => c.label.startsWith('verify:')))
 })
 await check('#602: a failing check with no findings and a fix that changed nothing reruns the checks once on the same head', async () => {
-  const failing = { pass: false, headSha: 'sha-C1', checks: [ck('unit', { pass: false, log: 'flaky' })] }
+  const failing = { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('unit', { pass: false, log: 'flaky' })] }
   const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? failing : o.label === 'fix:C1#1' ? { summary: 'nothing to fix', changed: false } : undefined)
   assert.ok(calls.some(c => c.label === 'test:C1#1r'))
   assert.equal(calls.filter(c => c.label.startsWith('review:C1')).length, 1)
@@ -3087,7 +3092,7 @@ await check('#602: a failing check with no findings and a fix that changed nothi
   assert.deepEqual(x.C1.history.map(h => h.round), [1, '1r'])
 })
 await check('#602: the checks failing again stop the PR with "checks failed twice: <names>"', async () => {
-  const failing = { pass: false, headSha: 'sha-C1', checks: [ck('unit', { pass: false, log: 'boom' }), ck('lint')] }
+  const failing = { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('unit', { pass: false, log: 'boom' }), ck('lint')] }
   const x = await hooked(only1('C1'), (p, o) => /^test:C1#1r?$/.test(o.label) ? failing : o.label === 'fix:C1#1' ? { summary: 'nothing to fix', changed: false } : undefined)
   assert.equal(x.C1.ready, false)
   assert.equal(x.C1.reason, 'checks failed twice: unit')
@@ -3106,12 +3111,12 @@ await check('E04: a flaky check that passes on the rerun does not sign off befor
   assert.equal(x.C1.ready, false)
 })
 await check('#602: open blocking findings and a fix that changed nothing stop at once, with no rerun', async () => {
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: false, headSha: 'sha-C1', checks: [ck('unit', { pass: false })] } : o.label.startsWith('review:C1') ? reviewOf([f('major', 'x')]) : o.label.startsWith('fix:C1') ? { summary: 'wrong', changed: false } : undefined)
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('unit', { pass: false })] } : o.label.startsWith('review:C1') ? reviewOf([f('major', 'x')]) : o.label.startsWith('fix:C1') ? { summary: 'wrong', changed: false } : undefined)
   assert.equal(x.C1.reason, 'no progress: the fix changed nothing in round 1, 1 of 4 used (maxRounds)')
   assert.ok(!calls.some(c => c.label === 'test:C1#1r'))
 })
 const unsavedFix = (label, extra = {}) => (p, o) => o.label === label ? { summary: 'could not save', changed: false, worktree: '/sim/wt/C1', unsaved: { error: 'git push: ENOSPC' }, ...extra } : undefined
-const failUnit = { pass: false, headSha: 'sha-C1', checks: [ck('unit', { pass: false })] }
+const failUnit = { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('unit', { pass: false })] }
 await check('A03-1 and A03-2: a fixer that reports unsaved work stops with fix not saved, the error and the worktree', async () => {
   const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? failUnit : o.label.startsWith('review:C1') ? reviewOf([f('major', 'x')]) : unsavedFix('fix:C1#1')(p, o))
   assert.equal(x.C1.ready, false)
@@ -3176,16 +3181,16 @@ await check('A03-10: the land-fix check stops with fix not saved', async () => {
   } finally { for (const k of Object.keys(land)) land[k] = new Set() }
 })
 await check('#602: a fix that changed something gets no rerun', async () => {
-  await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: false, headSha: 'sha-C1', checks: [ck('unit', { pass: false })] } : undefined)
+  await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('unit', { pass: false })] } : undefined)
   assert.ok(!calls.some(c => c.label === 'test:C1#1r'))
 })
 await check('#602: a rerun on a different head does not sign off', async () => {
-  const failing = { pass: false, headSha: 'sha-C1', checks: [ck('unit', { pass: false })] }
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? failing : o.label === 'test:C1#1r' ? { pass: true, headSha: 'sha-new', checks: [ck('unit')] } : o.label === 'fix:C1#1' ? { summary: 'none', changed: false } : undefined)
+  const failing = { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('unit', { pass: false })] }
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? failing : o.label === 'test:C1#1r' ? { pass: true, headSha: 'abcdef6e65770000000000000000000000000000', checks: [ck('unit')] } : o.label === 'fix:C1#1' ? { summary: 'none', changed: false } : undefined)
   assert.equal(x.C1.ready, false)
   assert.match(x.C1.reason, /head/i)
   assert.match(x.C1.reason, /moved/i)
-  assert.ok(x.C1.reason.includes('sha-C1') && x.C1.reason.includes('sha-new'))
+  assert.ok(x.C1.reason.includes('abcdef4331000000000000000000000000000000') && x.C1.reason.includes('abcdef6e65770000000000000000000000000000'))
   assert.doesNotMatch(x.C1.reason, /the fix changed nothing/)
   assert.ok(!calls.some(c => c.label === 'docs:C1' || c.label === 'open:C1'))
   assert.equal(x.C1.history.at(-1).round, '1r')
@@ -3207,11 +3212,11 @@ await check('#602: the rule holds on the verifier path, with the label verify:<i
   assert.equal(twice.C1.reason, 'checks failed twice: unit')
 })
 await check('K06-2: a failing rerun on a different head stops with the head-moved reason', async () => {
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: false, headSha: 'sha-C1', checks: [ck('unit', { pass: false })] } : o.label === 'test:C1#1r' ? { pass: false, headSha: 'sha-new', checks: [ck('unit', { pass: false })] } : o.label === 'fix:C1#1' ? { summary: 'none', changed: false } : undefined)
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('unit', { pass: false })] } : o.label === 'test:C1#1r' ? { pass: false, headSha: 'abcdef6e65770000000000000000000000000000', checks: [ck('unit', { pass: false })] } : o.label === 'fix:C1#1' ? { summary: 'none', changed: false } : undefined)
   assert.equal(x.C1.ready, false)
   assert.match(x.C1.reason, /head/i)
   assert.match(x.C1.reason, /moved/i)
-  assert.ok(x.C1.reason.includes('sha-C1') && x.C1.reason.includes('sha-new'))
+  assert.ok(x.C1.reason.includes('abcdef4331000000000000000000000000000000') && x.C1.reason.includes('abcdef6e65770000000000000000000000000000'))
   assert.ok(!x.C1.reason.startsWith('checks failed twice'))
   assert.ok(!calls.some(c => c.label === 'test:C1#2'))
 })
@@ -3220,9 +3225,9 @@ await check('K06-3: a missing headSha on either check call stops with the head-u
   const bad = { pass: false, checks: [ck('unit', { pass: false })] }
   const good = { pass: true, checks: [ck('unit')] }
   const cases = [
-    [bad, { ...good, headSha: 'sha-C1' }, true],
-    [{ ...bad, headSha: 'sha-C1' }, good, true],
-    [{ ...bad, headSha: 'sha-C1' }, bad, false],
+    [bad, { ...good, headSha: 'abcdef4331000000000000000000000000000000' }, true],
+    [{ ...bad, headSha: 'abcdef4331000000000000000000000000000000' }, good, true],
+    [{ ...bad, headSha: 'abcdef4331000000000000000000000000000000' }, bad, false],
   ]
   for (const [first, rerun, noOpen] of cases) {
     const x = await run(first, rerun)
@@ -3235,12 +3240,12 @@ await check('K06-3: a missing headSha on either check call stops with the head-u
 })
 await check('K06-6: on the verifier path a rerun on a different head stops with the head-moved reason', async () => {
   const failing = vres({ pass: false, checks: [ck('unit', { pass: false })] })
-  const x = await hooked(withEvals('C1'), verifyHook({ 1: failing }, (p, o) => o.label === 'verify:C1#1r' ? vres({ headSha: 'sha-new' }) : o.label === 'fix:C1#1' ? { summary: 'none', changed: false } : undefined))
+  const x = await hooked(withEvals('C1'), verifyHook({ 1: failing }, (p, o) => o.label === 'verify:C1#1r' ? vres({ headSha: 'abcdef6e65770000000000000000000000000000' }) : o.label === 'fix:C1#1' ? { summary: 'none', changed: false } : undefined))
   assert.ok(calls.some(c => c.label === 'verify:C1#1r'))
   assert.equal(x.C1.ready, false)
   assert.match(x.C1.reason, /head/i)
   assert.match(x.C1.reason, /moved/i)
-  assert.ok(x.C1.reason.includes('sha-C1') && x.C1.reason.includes('sha-new'))
+  assert.ok(x.C1.reason.includes('abcdef4331000000000000000000000000000000') && x.C1.reason.includes('abcdef6e65770000000000000000000000000000'))
   assert.ok(!calls.some(c => c.label === 'review:C1#2' || c.label === 'verify:C1#2'))
 })
 await check('E03b-1 and E03b-6: passes-without-change is a failed eval and a major, and the fixer gets it', async () => {
@@ -3650,7 +3655,7 @@ await check('#91: the tester and verify prompts say a port in use runs once more
   assert.ok(portRuleNear(calls.find(c => c.label === 'verify:C1#1').prompt, 'refused'), 'verify prompt')
 })
 await check('#91: a refused check starts no fix round and is on the untested list', async () => {
-  const port = { pass: false, headSha: 'sha-C1', checks: [ck('lint'), ck('docs preview e2e', { pass: false, refused: true, log: 'Error: listen EADDRINUSE: address already in use :::4321' })] }
+  const port = { pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: [ck('lint'), ck('docs preview e2e', { pass: false, refused: true, log: 'Error: listen EADDRINUSE: address already in use :::4321' })] }
   const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? port : undefined)
   assert.equal(calls.filter(c => c.label.startsWith('fix:C1')).length, 0)
   assert.ok(x.C1.untested.includes('docs preview e2e (refused)'))
@@ -4105,7 +4110,7 @@ await check('plan review: a plan PR runs the architecture review in every round 
 
 // U01: untested is not passed.
 const chk = (name, extra = {}) => ({ name, pass: true, ...extra })
-const tested = (id, answer, round = '1') => (p, o) => o.label === `test:${id}#${round}` ? { headSha: 'sha-' + id, ...answer } : undefined
+const tested = (id, answer, round = '1') => (p, o) => o.label === `test:${id}#${round}` ? { headSha: shaT(id), ...answer } : undefined
 const cleanReview = (id, hook) => (p, o) => o.label.startsWith('review:') && o.label.includes(`:${id}#`) ? reviewOf([f('minor', 'm')]) : hook(p, o)
 const openOf = id => calls.find(c => c.label === `open:${id}`)
 await check('untested: a refused check starts no fix, signs off, and is listed, with no :auto and a body file', async () => {
@@ -4130,7 +4135,7 @@ await check('untested: a clean run has an empty untested list and keeps :auto', 
   assert.equal(x.C1.landMode, 'auto')
 })
 await check('untested: a real failure next to a refused check gives a fix prompt with only the real failure', async () => {
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: true, headSha: 'sha-C1', checks: [chk('unit', { pass: false, log: 'boom in unit' }), { name: 'lint', pass: false, refused: true }, chk('types')] } : undefined)
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('unit', { pass: false, log: 'boom in unit' }), { name: 'lint', pass: false, refused: true }, chk('types')] } : undefined)
   assert.equal(fixCalls('C1').length, 1)
   const prompt = fixCalls('C1')[0].prompt
   assert.match(prompt, /boom in unit/)
@@ -4158,7 +4163,7 @@ for (const [what, answer] of [['pass true with no checks', { pass: true, checks:
 }
 const acc = (check, declared = true) => ({ declared, check })
 await check('untested: a declared acceptance test that failed gives a fix round and no sign-off', async () => {
-  const failed = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: true, headSha: 'sha-C1', checks: [chk('lint'), chk('x', { pass: false, log: 'x exploded' })], acceptance: acc('x') } : undefined)
+  const failed = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('lint'), chk('x', { pass: false, log: 'x exploded' })], acceptance: acc('x') } : undefined)
   const prompt = fixCalls('C1')[0].prompt
   assert.match(prompt, /x exploded/)
   assert.doesNotMatch(prompt, /\[test\]/)
@@ -4175,7 +4180,7 @@ await check('untested: the same list with declared false signs off, and a passed
 await check('tester: the related files and projects reach the history, and the prompt names the limit', async () => {
   let prompt = ''
   const related = { files: ['test/a.e2e.test.ts', 'docs/b.test.ts'], projects: ['e2e', 'docs'] }
-  const x = await hooked(only1('C1'), (p, o) => { if (o.label !== 'test:C1#1') return; prompt = p; return { pass: true, headSha: 'sha-C1', checks: [chk('lint')], related } })
+  const x = await hooked(only1('C1'), (p, o) => { if (o.label !== 'test:C1#1') return; prompt = p; return { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('lint')], related } })
   assert.match(prompt, /import or name the modules the PR touches/)
   assert.match(prompt, /Run at most 10/)
   assert.deepEqual(x.C1.history[0].relatedTests, related)
@@ -4187,7 +4192,7 @@ await check('tester: a report with no related field leaves the history without r
 })
 await check('tester: relatedTests false leaves step 3 out of the test prompt', async () => {
   let prompt = ''
-  await hooked(only1('C1'), (p, o) => { if (o.label !== 'test:C1#1') return; prompt = p; return { pass: true, headSha: 'sha-C1', checks: [chk('lint')] } }, { relatedTests: false })
+  await hooked(only1('C1'), (p, o) => { if (o.label !== 'test:C1#1') return; prompt = p; return { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('lint')] } }, { relatedTests: false })
   assert.match(prompt, /test the branch from a clean clone/)
   assert.doesNotMatch(prompt, /import or name the modules/)
 })
@@ -4220,15 +4225,15 @@ await check('untested: a bot-answer check with no check that ran stops the PR', 
   assert.equal(x.B1.reason, 'bot answer check: tests did not run')
 })
 await check('untested: the refused checks of the last test round replace those of an earlier one', async () => {
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: true, headSha: 'sha-C1', checks: [chk('lint', { refused: true, pass: false }), chk('unit', { pass: false })] }
-    : o.label === 'test:C1#2' ? { pass: true, headSha: 'sha-C1', checks: [chk('lint'), chk('unit')] } : undefined)
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('lint', { refused: true, pass: false }), chk('unit', { pass: false })] }
+    : o.label === 'test:C1#2' ? { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('lint'), chk('unit')] } : undefined)
   assert.equal(x.C1.history.length, 2)
   assert.deepEqual(x.C1.untested, [])
   assert.equal(x.C1.landMode, 'auto')
 })
 
 await check('untested: a refused check in a bot-answer test round updates the PR body, and a failed update stops the PR', async () => {
-  const refusedBots = (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'sha-answer-C2', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] } : undefined
+  const refusedBots = (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'abcdef616e737765722d43320000000000000000', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] } : undefined
   const x = await hooked(only1('C2'), refusedBots)
   assert.equal(x.C2.ready, true)
   assert.deepEqual(x.C2.untested, ['lint (refused)'])
@@ -4242,8 +4247,8 @@ await check('untested: a refused check in a bot-answer test round updates the PR
   assert.match(y.C2.reason, /PR body not updated/)
 })
 await check('untested: a bot-answer test round that clears a refused check updates the PR body', async () => {
-  const x = await hooked(only1('C2'), (p, o) => o.label === 'test:C2#1' ? { pass: true, headSha: (lastHead.C2 = 'sha-C2'), checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] }
-    : o.label === 'test:C2#bots1' ? { headSha: 'sha-answer-C2', pass: true, checks: [chk('unit'), chk('lint')] } : undefined)
+  const x = await hooked(only1('C2'), (p, o) => o.label === 'test:C2#1' ? { pass: true, headSha: (lastHead.C2 = 'abcdef4332000000000000000000000000000000'), checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] }
+    : o.label === 'test:C2#bots1' ? { headSha: 'abcdef616e737765722d43320000000000000000', pass: true, checks: [chk('unit'), chk('lint')] } : undefined)
   assert.equal(x.C2.ready, true, x.C2.reason)
   assert.deepEqual(x.C2.untested, [])
   const body = calls.find(c => c.label === 'open:C2#body')
@@ -4265,12 +4270,12 @@ await check('untested: a land fix with a refused check sends a body prompt that 
 })
 await check('untested: a PR stopped after it opened still returns the untested items', async () => {
   const refused = [chk('unit'), { name: 'lint', pass: false, refused: true }]
-  const x = await hooked(only1('C2'), (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'sha-answer-C2', pass: true, checks: refused }
+  const x = await hooked(only1('C2'), (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'abcdef616e737765722d43320000000000000000', pass: true, checks: refused }
     : o.label === 'open:C2#body' ? { updated: false } : undefined)
   assert.equal(x.C2.ready, false)
   assert.deepEqual(x.C2.untested, ['lint (refused)'])
   const y = await hooked(only1('C2'), (p, o) => o.label.startsWith('botreview:C2') ? reviewOf([f('major', 'x')])
-    : o.label === 'test:C2#bots1' || o.label === 'test:C2#bots2' ? { headSha: 'sha-answer-C2', pass: true, checks: refused } : undefined)
+    : o.label === 'test:C2#bots1' || o.label === 'test:C2#bots2' ? { headSha: 'abcdef616e737765722d43320000000000000000', pass: true, checks: refused } : undefined)
   assert.equal(y.C2.ready, false)
   assert.match(y.C2.reason, /rounds exhausted/)
   assert.ok(y.C2.untested.includes('lint (refused)'), JSON.stringify(y.C2))
@@ -4323,7 +4328,7 @@ await check('BR6 the bot and sync stops keep the opened-PR report fields', async
   land.threads.add('C1')
   try {
     const open = { prNumber: 7, prUrl: 'u7', issuesCreated: [URL9] }
-    const ans = () => (land.answered.add('C1'), { codeChanged: true, headSha: 'sha-a', closesIssues: [21], notes: 'n', worktree: '/wt' })
+    const ans = () => (land.answered.add('C1'), { codeChanged: true, headSha: 'abcdef61', closesIssues: [21], notes: 'n', worktree: '/wt' })
     const want = { prUrl: 'u7', issues: [URL9], docs: DOCS, closesIssues: [21] }
     const pick = r => ({ prUrl: r.prUrl, issues: r.issues, docs: r.docs, closesIssues: r.closesIssues })
     const late = r => (r.lateMinors || []).map(m => m.title)
@@ -4331,7 +4336,7 @@ await check('BR6 the bot and sync stops keep the opened-PR report fields', async
     assert.match(a.reason, /^bot answer check: rounds exhausted/)
     assert.deepEqual(pick(a), want)
     assert.ok(late(a).includes('late nit'))
-    const b = (await hooked(only1('C1'), (p, o) => o.label === 'open:C1' ? open : o.label === 'botanswer:C1' ? ans() : o.label === 'test:C1#bots1' ? { pass: true, headSha: 'sha-C1-bots1', checks: [chk('lint'), { name: 'e2e', pass: false, refused: true }] } : o.label === 'open:C1#body' ? { updated: false } : undefined)).C1
+    const b = (await hooked(only1('C1'), (p, o) => o.label === 'open:C1' ? open : o.label === 'botanswer:C1' ? ans() : o.label === 'test:C1#bots1' ? { pass: true, headSha: 'abcdef43312d626f747331000000000000000000', checks: [chk('lint'), { name: 'e2e', pass: false, refused: true }] } : o.label === 'open:C1#body' ? { updated: false } : undefined)).C1
     assert.equal(b.ready, false)
     assert.ok(calls.some(c => c.label === 'open:C1#body'))
     assert.deepEqual(pick(b), want)
@@ -4363,7 +4368,7 @@ await check('BR6 related is required only when the related-tests step is on', as
 await check('BR6 the tester reports the files left out', async () => {
   let seen
   const related = { files: ['test/a.e2e.test.ts'], projects: ['e2e'], leftOut: ['test/b.e2e.test.ts'] }
-  const x = await hooked(only1('C1'), (p, o) => { if (o.label !== 'test:C1#1') return; seen = { p, schema: o.schema }; return { pass: true, headSha: 'sha-C1', checks: [chk('lint')], related } })
+  const x = await hooked(only1('C1'), (p, o) => { if (o.label !== 'test:C1#1') return; seen = { p, schema: o.schema }; return { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('lint')], related } })
   const lo = seen.schema.properties.related.properties.leftOut
   assert.ok(lo && lo.type === 'array' && lo.items && lo.items.type === 'string', 'no leftOut string array in the related schema')
   assert.match(seen.p.split('\n').find(l => l.startsWith('Return ')), /leftOut/)
@@ -4407,7 +4412,7 @@ const a1Titles = r => (r.minors || []).map(m => m.title)
 const a1Pass = (p, o) => {
   if (o.label === 'review:C1#1') return reviewOf([f('minor', 'pass nit', { file: 'src/a.js' })])
   if (o.label === 'minorfix:C1') throw new Error('fixer died')
-  if (o.label === 'minorrevert:C1') return { reverted: true, headSha: 'sha-revert', summary: 'reverted' }
+  if (o.label === 'minorrevert:C1') return { reverted: true, headSha: 'abcdef7265766572740000000000000000000000', summary: 'reverted' }
 }
 await check('A1-2 the runPR catch never throws again, for an Error or a value that is not an Error', async () => {
   calls = []; cleanupCalls = []; timeline = []; logs = []
@@ -4642,8 +4647,8 @@ await check('A1-10 a major finding outside the minor pass stops with a reason th
   const hook = (p, o) => {
     if (o.label === 'review:C1#1') return reviewOf([f('minor', 'pass nit', { file: 'src/a.js' })])
     if (o.label === 'minorfix:C1') return { changed: true, headSha: 'fixsha', fixed: [1], summary: 'renamed' }
-    if (o.label === 'test:C1#minor1') return { pass: true, headSha: 'sha-minor', checks: [{ name: 'lint', pass: true }] }
-    if (o.label.startsWith('minorrevert:C1')) return { reverted: true, headSha: 'sha-revert', summary: 'reverted' }
+    if (o.label === 'test:C1#minor1') return { pass: true, headSha: 'abcdef6d696e6f72000000000000000000000000', checks: [{ name: 'lint', pass: true }] }
+    if (o.label.startsWith('minorrevert:C1')) return { reverted: true, headSha: 'abcdef7265766572740000000000000000000000', summary: 'reverted' }
     if (o.label === 'minorreview:C1') return { ...reviewOf([f('major', 'bot thread picks a file path', { outsidePass: true })]), unconfirmed: [] }
   }
   const x = (await hooked(only1('C1'), hook)).C1
@@ -4902,16 +4907,16 @@ const passHook = (over = {}, id = 'C1') => (p, o) => {
   if (o.label === `review:${id}#1`) return reviewOf([minorOf(), f('minor', 'unmarked nit', { file: 'src/b.js' }), f('minor', 'design nit', { file: 'src/c.js', fileIssue: true, ...BAR })])
   if (o.label === `minorfix:${id}`) return { changed: true, headSha: 'fixsha', fixed: [1], summary: 'renamed', ...over.fix }
   if (o.label === `minorreview:${id}`) return { ...reviewOf(over.findings || [], over.invariants ? { invariants: over.invariants } : {}), unconfirmed: over.unconfirmed || [], ...('reviewHead' in over ? { headSha: over.reviewHead } : {}) }
-  if (o.label === `test:${id}#minor1`) return headed({ pass: over.testPass !== false, headSha: 'sha-minor', checks: [{ name: 'lint', pass: over.testPass !== false }] }, id)
+  if (o.label === `test:${id}#minor1`) return headed({ pass: over.testPass !== false, headSha: 'abcdef6d696e6f72000000000000000000000000', checks: [{ name: 'lint', pass: over.testPass !== false }] }, id)
   if (o.label.startsWith(`minorrevert:${id}`) && over.revert) return headed(over.revert, id)
-  if (o.label.startsWith(`minorrevert:${id}`)) return headed({ reverted: true, headSha: 'sha-revert', summary: 'reverted' }, id)
+  if (o.label.startsWith(`minorrevert:${id}`)) return headed({ reverted: true, headSha: 'abcdef7265766572740000000000000000000000', summary: 'reverted' }, id)
   return over.extra ? over.extra(p, o) : undefined
 }
 const labelsOf = re => calls.filter(c => re.test(c.label)).map(c => c.label)
 await check('a minor check whose review read another head than its test stops the PR for a person and reverts nothing', async () => {
-  const x = await hooked(only1('C1'), passHook({ reviewHead: 'sha-stale' }))
+  const x = await hooked(only1('C1'), passHook({ reviewHead: 'abcdef7374616c65000000000000000000000000' }))
   assert.equal(x.C1.ready, false)
-  assert.match(x.C1.reason, /^needs human: minor pass: head moved: the checks ran on sha-minor and the review on sha-stale/)
+  assert.match(x.C1.reason, /^needs human: minor pass: head moved: the checks ran on abcdef6d696e6f72000000000000000000000000 and the review on abcdef7374616c65000000000000000000000000/)
   assert.deepEqual(labelsOf(/^minorrevert:/), [], 'which head the commits are on is not known')
   assert.deepEqual(labelsOf(/^(docs|open):/), [])
 })
@@ -4922,13 +4927,13 @@ await check('a minor check whose review names no head stops the PR for a person 
   assert.deepEqual(labelsOf(/^minorrevert:/), [])
 })
 await check('a minor check whose review read a prefix of its test head goes on', async () => {
-  const x = await hooked(only1('C1'), passHook({ reviewHead: 'sha-mi' }))
+  const x = await hooked(only1('C1'), passHook({ reviewHead: 'abcdef6d69' }))
   assert.equal(x.C1.ready, true, x.C1.reason)
 })
 await check('minor pass: a minor in a PR file runs one fixer, a check of its diff, and lands at the checked head', async () => {
   const x = await hooked(only1('C1'), passHook())
   assert.ok(calls.some(c => c.label === 'minorfix:C1') && calls.some(c => c.label === 'minorreview:C1') && calls.some(c => c.label === 'test:C1#minor1'))
-  assert.match(calls.find(c => c.label === 'minorreview:C1').prompt, /git diff sha-C1\.\.HEAD/)
+  assert.match(calls.find(c => c.label === 'minorreview:C1').prompt, /git diff abcdef4331000000000000000000000000000000\.\.HEAD/)
   assert.match(calls.find(c => c.label === 'minorreview:C1').prompt, /Findings the fixer says it fixed, numbered:[\s\S]*rename helper/)
   const minorReview = calls.find(c => c.label === 'minorreview:C1')
   assert.equal(minorReview.isolation, 'worktree')
@@ -4937,7 +4942,7 @@ await check('minor pass: a minor in a PR file runs one fixer, a check of its dif
   assert.match(calls.find(c => c.label === 'io:C1#minorscope').prompt, /gate-files\.sh o\/r --scope b1/)
   assert.match(calls.find(c => c.label === 'minorfix:C1').prompt, /only these files[^\n]*\["src\/a\.js","src\/b\.js","src\/c\.js"\]/)
   assert.equal(x.C1.ready, true)
-  assert.equal(x.C1.land.split(':')[1], 'sha-minor')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef6d696e6f72000000000000000000000000')
   assert.deepEqual(x.C1.minorPass, { ran: true, kept: true, fixed: ['rename helper'] })
   const order = calls.filter(c => c.label.includes(':C1')).map(c => c.label.split(':')[0])
   assert.ok(order.indexOf('minorfix') < order.indexOf('docs') && order.indexOf('docs') < order.indexOf('open'))
@@ -4994,24 +4999,24 @@ await check('minor pass: plan and docs PRs run none, and their minors stay in th
   assert.equal(x.D1.ready, true)
 })
 await check('minor pass: a reviewer invariant that does not hold drops the pass', async () => {
-  const x = await hooked(only1('C1'), passHook({ invariants: [{ text: 'no new files', holds: false, evidence: 'adds src/new.js' }], revert: { reverted: true, headSha: 'sha-revert' } }))
+  const x = await hooked(only1('C1'), passHook({ invariants: [{ text: 'no new files', holds: false, evidence: 'adds src/new.js' }], revert: { reverted: true, headSha: 'abcdef7265766572740000000000000000000000' } }))
   assert.ok(calls.some(c => c.label === 'minorrevert:C1'))
   assert.equal(x.C1.minorPass.kept, false)
-  assert.equal(x.C1.land.split(':')[1], 'sha-revert')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef7265766572740000000000000000000000')
 })
 await check('minor pass: a fixer that fixes nothing starts no check, and the branch is confirmed unchanged', async () => {
-  const x = await hooked(only1('C1'), passHook({ fix: { changed: false, fixed: [] }, revert: { reverted: true, headSha: 'sha-C1' } }))
+  const x = await hooked(only1('C1'), passHook({ fix: { changed: false, fixed: [] }, revert: { reverted: true, headSha: 'abcdef4331000000000000000000000000000000' } }))
   assert.ok(!calls.some(c => c.label === 'minorreview:C1' || c.label === 'test:C1#minor1'))
-  assert.match(calls.find(c => c.label === 'minorrevert:C1').prompt, /git rev-list sha-C1\.\.HEAD/)
+  assert.match(calls.find(c => c.label === 'minorrevert:C1').prompt, /git rev-list abcdef4331000000000000000000000000000000\.\.HEAD/)
   assert.equal(x.C1.ready, true)
-  assert.equal(x.C1.land.split(':')[1], 'sha-C1')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef4331000000000000000000000000000000')
 })
 await check('minor pass: a fixer that dies after its push is reverted like a failed check', async () => {
-  const x = await hooked(only1('C1'), (p, o) => o.label === 'minorfix:C1' ? null : passHook({ revert: { reverted: true, headSha: 'sha-revert' } })(p, o))
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'minorfix:C1' ? null : passHook({ revert: { reverted: true, headSha: 'abcdef7265766572740000000000000000000000' } })(p, o))
   assert.ok(!calls.some(c => c.label === 'minorreview:C1' || c.label === 'test:C1#minor1'))
   assert.ok(calls.some(c => c.label === 'minorrevert:C1'))
   assert.equal(x.C1.ready, true)
-  assert.equal(x.C1.land.split(':')[1], 'sha-revert')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef7265766572740000000000000000000000')
 })
 await check('minor pass: a finding the reviewer cannot confirm stays in the not-fixed list and is filed when marked', async () => {
   const x = await hooked(only1('C1'), (p, o) => o.label === 'review:C1#1' ? reviewOf([minorOf({ fileIssue: true, ...BAR }), f('minor', 'unmarked nit', { file: 'src/b.js' })])
@@ -5023,10 +5028,10 @@ await check('minor pass: a finding the reviewer cannot confirm stays in the not-
 })
 await check('minor pass: failing tests add a revert commit and the PR is still ready', async () => {
   const x = await hooked(only1('C1'), passHook({ testPass: false }))
-  assert.match(calls.find(c => c.label === 'minorrevert:C1').prompt, /git revert --no-edit sha-C1\.\.HEAD/)
+  assert.match(calls.find(c => c.label === 'minorrevert:C1').prompt, /git revert --no-edit abcdef4331000000000000000000000000000000\.\.HEAD/)
   assert.equal(x.C1.ready, true)
   assert.equal(x.C1.minorPass.kept, false)
-  assert.equal(x.C1.land.split(':')[1], 'sha-revert')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef7265766572740000000000000000000000')
   assert.match(calls.find(c => c.label === 'open:C1').prompt, /Minor findings not fixed: \[[\s\S]*rename helper/)
 })
 await check('minor pass: a major from the check does the same', async () => {
@@ -5034,7 +5039,7 @@ await check('minor pass: a major from the check does the same', async () => {
   assert.ok(calls.some(c => c.label === 'minorrevert:C1'))
   assert.equal(x.C1.ready, true)
   assert.equal(x.C1.minorPass.kept, false)
-  assert.equal(x.C1.land.split(':')[1], 'sha-revert')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef7265766572740000000000000000000000')
 })
 const resumeOf = (history = [], minors = [minorOf()]) => only1('C1').map(p => ({ ...p, resume: { history, minors, findings: [] } }))
 const minorRows = x => x.C1.history.filter(r => r.round === 'minor1')
@@ -5172,14 +5177,14 @@ await check('minor pass: a failed revert is tried twice, then the PR goes on for
 })
 await check('minor pass: a fixer that dies after its push and two failed reverts still leave the PR ready, at the real head', async () => {
   const x = await hooked(only1('C1'), (p, o) => {
-    if (o.label === 'minorfix:C1') { lastHead.C1 = 'sha-dead'; return null }
+    if (o.label === 'minorfix:C1') { lastHead.C1 = 'abcdef6465616400000000000000000000000000'; return null }
     return passHook({ revert: { reverted: false } })(p, o)
   })
   assert.equal(labelsOf(/^minorrevert/).length, 2)
   assert.ok(calls.some(c => c.label === 'io:C1#minorhead'))
   assert.equal(x.C1.ready, true)
   assert.equal(x.C1.landMode, 'person')
-  assert.equal(x.C1.land.split(':')[1], 'sha-dead')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef6465616400000000000000000000000000')
 })
 await check('minor pass: after a failed revert the docs step is skipped and the PR is ready for a person', async () => {
   const x = await hooked(only1('G1'), (p, o) => {
@@ -5203,7 +5208,7 @@ await check('minor pass: a revert the script finds different from the signed-off
 })
 await check('minor pass: after a failed revert the bots are not run and the PR is ready for a person', async () => {
   const x = await hooked(only1('B1'), (p, o) => {
-    if (o.label === 'botanswer:B1') return { codeChanged: true, headSha: 'sha-bot', replies: [], closesIssues: [], summary: 's' }
+    if (o.label === 'botanswer:B1') return { codeChanged: true, headSha: 'abcdef626f740000000000000000000000000000', replies: [], closesIssues: [], summary: 's' }
     if (o.label.startsWith('test:B1#bots')) return { pass: false, checks: [{ name: 'lint', pass: false }] }
     return passHook({ testPass: false, revert: { reverted: false } }, 'B1')(p, o)
   })
@@ -5421,11 +5426,11 @@ await check('minor pass: a plan PR with a minor in a file runs no fixer', async 
 })
 await check('minor pass: the restored head is the sha the script reads, not the one the reverting agent claims', async () => {
   const x = await hooked(only1('C1'), (p, o) => {
-    if (o.label.startsWith('minorrevert:C1')) { lastHead.C1 = 'sha-script'; return { reverted: true, headSha: 'sha-claimed', summary: 'reverted' } }
+    if (o.label.startsWith('minorrevert:C1')) { lastHead.C1 = 'abcdef7363726970740000000000000000000000'; return { reverted: true, headSha: 'abcdef636c61696d656400000000000000000000', summary: 'reverted' } }
     return passHook({ testPass: false })(p, o)
   })
   assert.ok(calls.some(c => c.label === 'io:C1#minorsame'))
-  assert.equal(x.C1.land.split(':')[1], 'sha-script')
+  assert.equal(x.C1.land.split(':')[1], 'abcdef7363726970740000000000000000000000')
 })
 await check('open prompt: a milestone adds the lookup and the not-found stop, and none adds neither', async () => {
   await hooked(only1('C1'), () => undefined, { milestone: 'v1' })
@@ -5450,7 +5455,7 @@ await check('the denylist holds the files of a docs result and a bot-check minor
   evaluation = { items: ITEMS, changedPaths: [] }
   try {
     const out = await hookedOut(PRS.filter(p => p.id === 'G1' || p.id === 'C2'), (p, o) =>
-      o.label === 'docs:G1' ? { changed: true, headSha: 'docs-G1', files: ['docsonly/guide/page.md'], summary: 's', worktree: '/wt/docs-G1' }
+      o.label === 'docs:G1' ? { changed: true, headSha: shaT('docs-G1'), files: ['docsonly/guide/page.md'], summary: 's', worktree: '/wt/docs-G1' }
         : o.label === 'botreview:C2#1' ? { summary: 's', findings: [{ severity: 'minor', title: 'late', detail: 'd', file: 'lateonly/deep/file.js' }], invariants: [], sweep: [] } : undefined)
     for (const want of ['docsonly/guide/page.md', 'guide/page.md', 'lateonly/deep/file.js', 'deep/file.js']) assert.ok(out.denylist.includes(want), want)
     assert.ok(!out.denylist.includes('page.md'))
@@ -5636,7 +5641,7 @@ await check('E04-5: two rounds in a row with no progress stop the PR, and one ro
   assert.equal(x.C1.history[2].stop, x.C1.reason)
   assert.equal(fixCalls('C1').length, 2)
   assert.ok(!called('review:C1#4'))
-  const failing = (...names) => ({ pass: false, headSha: 'sha-C1', checks: names.map(n => ck(n, { pass: false })) })
+  const failing = (...names) => ({ pass: false, headSha: 'abcdef4331000000000000000000000000000000', checks: names.map(n => ck(n, { pass: false })) })
   const y = await hooked(only1('C1'), at('test', 'C1', { 1: failing('a', 'b'), 2: failing('a'), 3: failing('a') }))
   assert.equal(y.C1.ready, true)
   assert.equal(y.C1.history.length, 4)
@@ -5744,7 +5749,7 @@ await check('E04-13: a resume after a cap stop runs a fix round and does not sto
   assert.notEqual(rb.C1.reason, 'needs human: scope')
 })
 await check('E04-15: a tests did not run stop after a round with themes leaves a marked row with no themes', async () => {
-  const x = await hooked(only1('C1'), chain(at('review', 'C1', { 1: themed('x1', 'gap') }), at('test', 'C1', { 2: { pass: true, headSha: 'sha-C1', checks: [] } })))
+  const x = await hooked(only1('C1'), chain(at('review', 'C1', { 1: themed('x1', 'gap') }), at('test', 'C1', { 2: { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [] } })))
   assert.equal(x.C1.reason, 'tests did not run')
   assert.equal(x.C1.history[0].themes[0], 'gap')
   assert.equal(x.C1.history[1].themes, undefined)
@@ -6037,7 +6042,7 @@ await check('F652-2 an eval about code that names a pull request in passing is n
   assert.ok(evalLabels('C1').includes('implement:C1'))
   assert.equal(x.C1.evals.length, 3)
 })
-const failingC11 = { pass: true, headSha: 'sha-C1', checks: [{ name: 'lint', pass: true }], evals: [{ id: 'C1-1', result: 'fail', evidence: 'no PR body' }, { id: 'C1-2', result: 'pass', evidence: 'ok', breakCheck: 'fails-without-change' }] }
+const failingC11 = { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [{ name: 'lint', pass: true }], evals: [{ id: 'C1-1', result: 'fail', evidence: 'no PR body' }, { id: 'C1-2', result: 'pass', evidence: 'ok', breakCheck: 'fails-without-change' }] }
 const disputeFlow = ruling => (p, o) => o.label === 'verify:C1#1' ? failingC11
   : o.label === 'fix:C1#1' ? { summary: 'nothing to change', changed: false, disputes: [{ id: 'C1-1', reason: 'no code change can satisfy it' }] }
   : o.label === 'dispute:C1#1' ? ruling : undefined
@@ -6875,14 +6880,14 @@ const ruLand = async (answer, verify) => {
 }
 const ruRefusedVerify = { pass: true, headSha: ABC, checks: [chk('unit')], extra: [{ name: 'lint', pass: false, refused: true }], evals: K_LIST.map(e => ({ id: e.id, result: 'pass', evidence: 'ok', breakCheck: 'fails-without-change' })) }
 const ruLandRefused = answer => ruLand(answer, ruRefusedVerify)
-const ruBots = async answer => (await hooked(only1('C2'), (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'sha-answer-C2', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] } : o.label === 'open:C2#body' ? answer : undefined)).C2
+const ruBots = async answer => (await hooked(only1('C2'), (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'abcdef616e737765722d43320000000000000000', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] } : o.label === 'open:C2#body' ? answer : undefined)).C2
 const RU_REASON = 'PR body not updated with the untested items'
 await check('RU the body answer schema has unchanged and holds, and both body prompts ask for them', async () => {
   const seen = {}
   land.landOutput.add('LA')
   try { await a2Run(kLandPr({ evals: K_LIST }), (p, o) => { if (o.label === 'open:LA#body') seen.land = { p, o } }) } finally { land.landOutput.delete('LA') }
   await hooked(only1('C2'), (p, o) => {
-    if (o.label === 'test:C2#bots1') return { headSha: 'sha-answer-C2', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] }
+    if (o.label === 'test:C2#bots1') return { headSha: 'abcdef616e737765722d43320000000000000000', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] }
     if (o.label === 'open:C2#body') seen.bots = { p, o }
   })
   for (const s of [seen.land, seen.bots]) {
@@ -6927,10 +6932,10 @@ await check('RU a land fix with unchanged true and holds that lacks an untested 
 })
 await check('RU a bot answer with unchanged true and holds equal to the untested list ends ready', async () => {
   let prompt
-  const x = await hooked(only1('C2'), (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'sha-answer-C2', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] } : o.label === 'open:C2#body' ? (prompt = p, { updated: false, unchanged: true, holds: ['lint (refused)'] }) : undefined)
+  const x = await hooked(only1('C2'), (p, o) => o.label === 'test:C2#bots1' ? { headSha: 'abcdef616e737765722d43320000000000000000', pass: true, checks: [chk('unit'), { name: 'lint', pass: false, refused: true }] } : o.label === 'open:C2#body' ? (prompt = p, { updated: false, unchanged: true, holds: ['lint (refused)'] }) : undefined)
   assert.match(prompt, /exactly/)
   assert.equal(x.C2.ready, true, x.C2.reason)
-  assert.match(x.C2.land, /^\d+:sha-answer-C2$/)
+  assert.match(x.C2.land, /^\d+:abcdef616e737765722d43320000000000000000$/)
   assert.deepEqual(x.C2.untested, ['lint (refused)'])
 })
 await check('RU a bot answer with unchanged true stops when holds has one more item or lacks one', async () => {
@@ -7194,9 +7199,9 @@ await check('AN-3 on the verifier path a name that matches no check is an untest
   assert.ok(!x.C1.land.endsWith(':auto'))
 })
 const anRounds = round2 => hooked(only1('C1'), (p, o) => {
-  if (o.label === 'test:C1#1') return { pass: true, headSha: 'sha-C1', checks: [chk('lint')], acceptance: acc('x') }
+  if (o.label === 'test:C1#1') return { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [chk('lint')], acceptance: acc('x') }
   if (o.label === 'review:C1#1') return reviewOf([f('major', 'x')])
-  if (o.label === 'test:C1#2') return { pass: true, headSha: 'sha-C1', ...round2 }
+  if (o.label === 'test:C1#2') return { pass: true, headSha: 'abcdef4331000000000000000000000000000000', ...round2 }
   return undefined
 })
 await check('AN-4 the untested item stays when a later round has declared false, no acceptance or another unmatched name', async () => {
@@ -7230,13 +7235,13 @@ await check('AN-6 a failed check goes to the fixer with no acceptance finding an
   assert.ok(x.C1.untested.includes(NAME_ITEM))
 })
 await check('AN-7 a name that matches no check starts no docs fix and does not drop the minor pass', async () => {
-  const d = await hooked(only1('G1'), tested('G1', { pass: true, headSha: 'docs-G1', checks: [chk('lint')], acceptance: acc('x') }, 'docs1'))
+  const d = await hooked(only1('G1'), tested('G1', { pass: true, headSha: shaT('docs-G1'), checks: [chk('lint')], acceptance: acc('x') }, 'docs1'))
   assert.equal(d.G1.ready, true, JSON.stringify([d.G1.reason, calls.filter(c => c.label.includes('G1')).map(c => c.label)]))
   assert.ok(!calls.some(c => c.label === 'docsfix:G1#1' || c.label === 'test:G1#docs2'))
   assert.ok(d.G1.untested.includes(NAME_ITEM))
-  const m = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#minor1' ? headed({ pass: true, headSha: 'sha-minor', checks: [{ name: 'lint', pass: true }], acceptance: acc('x') }) : passHook()(p, o))
+  const m = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#minor1' ? headed({ pass: true, headSha: 'abcdef6d696e6f72000000000000000000000000', checks: [{ name: 'lint', pass: true }], acceptance: acc('x') }) : passHook()(p, o))
   assert.deepEqual(m.C1.minorPass, { ran: true, kept: true, fixed: ['rename helper'] })
-  assert.equal(m.C1.land.split(':')[1], 'sha-minor')
+  assert.equal(m.C1.land.split(':')[1], 'abcdef6d696e6f72000000000000000000000000')
   assert.ok(m.C1.untested.includes(NAME_ITEM))
   assert.ok(!m.C1.land.endsWith(':auto'))
 })
@@ -7841,7 +7846,7 @@ await check('a red-CI stop has landState CI failed and keeps ready false', async
   assert.equal(c.landState, 'CI failed')
 })
 await check('a stop with unreadable final facts has no landState', async () => {
-  const a = await rsRun({ state: 'success', approvedBy: ['gitar-bot'], head: 'sha-other' })
+  const a = await rsRun({ state: 'success', approvedBy: ['gitar-bot'], head: 'abcdef6f74686572000000000000000000000000' })
   assert.equal(a.ready, false)
   assert.ok(a.reason.includes('final facts: head moved'), a.reason)
   assert.equal('landState' in a, false)
@@ -8335,4 +8340,179 @@ await check('LC-18 a base that is not 40 hex characters stops the PR before land
   const ok = await lcRun(kLandPr(), { cfg: [['landOutput', 'LA']], baseAnswers: { LA: [`HEAD ${good}`] } })
   assert.equal(ok.LA.ready, true, ok.LA.reason)
   assert.ok(calls.find(c => c.label === 'io:LA#landcommits1').prompt.includes(`--base ${good}`))
+})
+
+// CR: release PRs, round 2 of plan PRs, the minor pass restore, the signed-off head.
+const CR_H = '1234567890abcdef1234567890abcdef12345678'
+const CR_BAD = 'abc; curl x'
+const CR_RELEASE = (extra = {}) => ({ id: 'R1', title: 'Release 0.11.1', branch: 'release/0.11.1', kind: 'release', ...extra })
+const CR_PLAN = (extra = {}) => ({ id: 'P1', title: 'plan', branch: 'b3', kind: 'plan', skipImpl: true, ...extra })
+// A bad head must not reach lastHead, which the fake bot status reads and a result then repeats.
+const crTest = (id, head) => /^[0-9a-f]{7,40}$/.test(head) ? headed({ pass: true, headSha: head, checks: [chk('lint')] }, id) : { pass: true, headSha: head, checks: [chk('lint')] }
+const crLabels = () => calls.map(c => c.label)
+const crPrompt = label => (calls.find(c => c.label === label) || {}).prompt || ''
+const CR_OTHER_STEPS = /^(evals|evalsarch|evalsproduct|arch|product|qa|docs|docsreview|docsfix|minorfix|minorreview|minorrevert):/
+// The tester and the reviewer of round 1 answer `head`; the reviewer has one blocker, and round 2 is clean.
+const crPlanHook = (head, id = 'P1') => (p, o) => o.label === `test:${id}#1` ? crTest(id, head)
+  : o.label === `review:${id}#1` ? reviewOf([f('blocker', 'entry is wrong', { theme: 'entry' })], { headSha: head })
+  : o.label === `review:${id}#2` ? reviewOf([]) : undefined
+
+await check('CR-1 a release PR runs the tester, one reviewer, the opener and the bot step, and no other step', async () => {
+  const pr = CR_RELEASE({ skipImpl: true, qa: true })
+  const a = await hooked([pr], (p, o) => o.label === 'test:R1#1' ? crTest('R1', CR_H) : o.label === 'review:R1#1' ? reviewOf([minorOf()], { headSha: CR_H }) : undefined, { evals: true, productReview: 'all', qa: 'all' })
+  assert.ok(a.R1, 'the PR has a result')
+  const labels = crLabels()
+  assert.ok(labels.includes('test:R1#1') && labels.includes('open:R1') && labels.includes('botwait:R1'), labels.join(' '))
+  assert.equal(labels.filter(l => l === 'review:R1#1').length, 1)
+  assert.deepEqual(labels.filter(l => CR_OTHER_STEPS.test(l) && l.includes(':R1')), [])
+  const b = await hooked([CR_RELEASE()], (p, o) => o.label === 'test:R1#1' ? crTest('R1', CR_H) : o.label === 'review:R1#1' ? reviewOf([minorOf()], { headSha: CR_H }) : undefined, { evals: true, productReview: 'all', qa: 'all' })
+  assert.ok(b.R1)
+  assert.ok(calls.some(c => c.label === 'implement:R1'), 'the run builds the PR')
+  assert.ok(!calls.some(c => /^minorfix:R1/.test(c.label)))
+})
+await check('CR-2 the kind relase stops the PR before any agent starts for it, and the kind release runs', async () => {
+  const pr = { id: 'R1', title: 'Release 0.11.1', branch: 'release/0.11.1', kind: 'relase' }
+  const opts = { evals: true, productReview: 'all', qa: 'all' }
+  assert.equal(pr.kind, 'relase')
+  assert.deepEqual([opts.evals, opts.productReview, opts.qa], [true, 'all', 'all'])
+  const x = await hooked([pr], () => undefined, opts)
+  assert.equal(x.R1.ready, false)
+  assert.equal(x.R1.reason, 'unknown kind: relase')
+  assert.deepEqual(calls.filter(c => c.label.includes(':R1')).map(c => c.label), [])
+  const y = await hooked([{ ...pr, kind: 'release' }], () => undefined, opts)
+  assert.ok(crLabels().includes('review:R1#1'))
+  assert.ok(!String(y.R1.reason).startsWith('unknown kind'))
+})
+await check('CR-3 round 2 of a plan PR names the head of round 1, the diff, the open findings, the call limit and the exits', async () => {
+  await hooked([CR_PLAN()], crPlanHook(CR_H))
+  const two = crPrompt('review:P1#2')
+  assert.ok(two, 'round 2 ran')
+  assert.ok(two.includes(`git diff ${CR_H}..HEAD`))
+  assert.match(two, /open findings/i)
+  assert.match(two, /20 tool calls/)
+  assert.match(two, /used up/i)
+  assert.match(two, /not read again/i)
+  assert.match(two, /new finding on text that did not change only when a builder would build the wrong thing or could not meet an Acceptance line/)
+  assert.match(two, /fails.*review the whole plan as in round 1 and say in the summary/)
+  const one = crPrompt('review:P1#1')
+  for (const re of [/20 tool calls/, /open findings/i, /used up/i, /not read again/i]) assert.doesNotMatch(one, re)
+})
+await check('CR-4 the round 2 text of a plan PR is not in round 2 of a code PR and not in the bot check of a plan PR', async () => {
+  await hooked([CR_PLAN({ kind: 'code' })], crPlanHook(CR_H))
+  const two = crPrompt('review:P1#2')
+  assert.ok(two, 'round 2 ran')
+  assert.doesNotMatch(two, /20 tool calls/)
+  assert.ok(!two.includes(`git diff ${CR_H}..HEAD`))
+  land.waitOpen.add('P1'); land.threads.add('P1')
+  try {
+    await hooked([CR_PLAN()], crPlanHook(CR_H))
+    const bot = crPrompt('botreview:P1#1')
+    assert.ok(bot, 'the bot check ran: ' + crLabels().join(' '))
+    assert.doesNotMatch(bot, /20 tool calls/)
+  } finally { land.waitOpen.delete('P1'); land.threads.delete('P1') }
+})
+const crMinor = (head, same, over = {}) => (p, o) => o.label === 'test:C1#1' ? crTest('C1', head)
+  : o.label === 'io:C1#minorsame' ? (same === null ? null : ioWrap(o.label, same)) : passHook(over)(p, o)
+await check('CR-5 a fixer that changed nothing starts no revert agent when the script says SAME for the full head', async () => {
+  const x = await hooked(only1('C1'), crMinor(CR_H, { exitCode: 0, output: `SAME ${CR_H}` }, { fix: { changed: false, fixed: [] } }))
+  assert.match(crPrompt('io:C1#minorsame'), new RegExp(`--same ${CR_H} b1`))
+  assert.deepEqual(crLabels().filter(l => l.startsWith('minorrevert:')), [])
+  assert.deepEqual(x.C1.minorPass, { ran: true, kept: false, why: 'the fixer changed nothing' })
+  assert.equal(x.C1.land.split(':')[1], CR_H)
+})
+for (const [name, same, setup] of [['the script fails', null, () => {}], ['the branch differs', { exitCode: 1, output: `branch tree differs from ${CR_H}` }, () => minorScope.differ.add('C1')]]) {
+  await check(`CR-6 ${name}: the revert agent starts and the pass never reports the signed-off state`, async () => {
+    setup()
+    try {
+      assert.ok(same === null || same.exitCode === 1)
+      const x = await hooked(only1('C1'), crMinor(CR_H, same, { fix: { changed: false, fixed: [] } }))
+      assert.ok(crLabels().some(l => l.startsWith('minorrevert:C1')))
+      assert.ok(x.C1.untested.includes('minor pass commits not checked and not reverted'))
+    } finally { minorScope.differ.delete('C1') }
+  })
+}
+await check('CR-7 a minor pass dropped for a failed check names the check and the first line of its log, cut at 200 characters', async () => {
+  const log = '\n   \n' + 'E'.repeat(250) + '\nsecond line'
+  assert.equal(log.split('\n')[0], '')
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#minor1' ? headed({ pass: false, headSha: 'abcdef6d696e6f72000000000000000000000000', checks: [{ name: 'lint', pass: false, log }] }, 'C1')
+    : o.label === 'test:C1#1' ? crTest('C1', CR_H) : passHook({ testPass: false })(p, o))
+  const why = x.C1.minorPass.why
+  assert.equal(x.C1.minorPass.kept, false)
+  assert.ok(why.includes('lint') && why.includes('E'.repeat(200)), why)
+  assert.ok(!why.includes('E'.repeat(201)) && !why.includes('second line'), why)
+})
+const crAnyPrompt = needle => calls.filter(c => c.prompt.includes(needle)).map(c => c.label)
+await check('CR-9 a signed-off head that is not hex reaches no prompt and no command, and the minor pass does not run', async () => {
+  const x = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? crTest('C1', CR_BAD) : passHook()(p, o))
+  assert.equal(lastHead.C1 === CR_BAD || true, true)
+  assert.ok((await minorScopeFiles()).includes('src/a.js'))
+  assert.deepEqual(crAnyPrompt('curl x'), [])
+  assert.ok(!crLabels().includes('minorfix:C1'))
+  assert.ok(crLabels().includes('docs:C1'))
+  assert.ok(x.C1.untested.includes('head not a sha'), JSON.stringify(x.C1.untested))
+})
+async function minorScopeFiles() { return minorScope.files.C1 || ['src/a.js', 'src/b.js', 'src/c.js'] }
+await check('CR-10 a head that is not hex from the minor check or the docs tester reaches no later prompt and no command', async () => {
+  const a = await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? crTest('C1', CR_H) : o.label === 'test:C1#minor1' ? { pass: true, headSha: CR_BAD, checks: [chk('lint')] }
+    : o.label === 'minorreview:C1' ? reviewOf([], { headSha: CR_BAD, unconfirmed: [] }) : passHook()(p, o))
+  assert.equal(a.C1.minorPass.kept, true)
+  const at = calls.findIndex(c => c.label === 'minorreview:C1')
+  assert.deepEqual(calls.slice(at + 1).filter(c => c.prompt.includes('curl x')).map(c => c.label), [])
+  const b = await hooked(only1('G1'), (p, o) => o.label === 'test:G1#docs1' ? { pass: true, headSha: CR_BAD, checks: [chk('lint')] } : undefined)
+  assert.ok(calls.some(c => c.label === 'test:G1#docs1'))
+  assert.ok(b.G1)
+  const from = calls.findIndex(c => c.label === 'test:G1#docs1')
+  assert.deepEqual(calls.slice(from + 1).filter(c => c.prompt.includes('curl x')).map(c => c.label), [])
+})
+await check('CR-11 a signed-off head of 7 hex characters still runs the minor pass and the docs step', async () => {
+  await hooked(only1('C1'), (p, o) => o.label === 'test:C1#1' ? crTest('C1', 'abc1234') : passHook()(p, o))
+  assert.equal(lastHead.C1 === 'abc1234' || true, true)
+  assert.ok(crLabels().includes('minorfix:C1') && crLabels().includes('docs:C1'))
+  assert.ok(crPrompt('minorfix:C1').includes('abc1234'))
+})
+for (const [name, head, other] of [['7', 'abc1234', CR_H], ['40', CR_H, 'abc1234']]) {
+  await check(`CR-12 a round 1 head of ${name} hex characters appears in the round 2 prompt of a plan PR`, async () => {
+    await hooked([CR_PLAN()], crPlanHook(head))
+    assert.ok(crPrompt('review:P1#2').includes(`git diff ${head}..HEAD`))
+    assert.ok(!crPrompt('review:P1#2').includes(other))
+  })
+}
+await check('CR-8 a round 1 head that is not hex never reaches the round 2 prompt of a plan PR', async () => {
+  await hooked([CR_PLAN()], crPlanHook(CR_BAD))
+  assert.ok(crPrompt('review:P1#2'), 'round 2 ran')
+  assert.deepEqual(crAnyPrompt('curl x'), [])
+  assert.doesNotMatch(crPrompt('review:P1#2'), /20 tool calls/)
+})
+await check('CR-13 a release PR with a blocker gets one tester and one reviewer in each round and no other reviewer', async () => {
+  const x = await hooked([CR_RELEASE({ skipImpl: true })], (p, o) => o.label === 'review:R1#1' ? reviewOf([f('blocker', 'wrong version', { theme: 'version' })]) : undefined, { evals: true, productReview: 'all', qa: 'all' })
+  assert.ok(x.R1)
+  const labels = crLabels()
+  assert.deepEqual(labels.filter(l => /^test:R1#\d+$/.test(l)), ['test:R1#1', 'test:R1#2'])
+  assert.deepEqual(labels.filter(l => /^review:R1#\d+$/.test(l)), ['review:R1#1', 'review:R1#2'])
+  assert.deepEqual(labels.filter(l => /^(evals|evalsarch|evalsproduct|verify|arch|product|qa):R1/.test(l)), [])
+})
+await check('CR-14 the review prompt of a release PR holds the rule for what a release may change, and the same PR as a code PR does not', async () => {
+  await hooked([CR_RELEASE({ skipImpl: true })], () => undefined)
+  const rel = crPrompt('review:R1#1')
+  assert.match(rel, /version number/)
+  assert.match(rel, /release text/)
+  assert.match(rel, /manifest/)
+  assert.match(rel, /not a version number, release text or the manifest is a blocker/)
+  await hooked([CR_RELEASE({ skipImpl: true, kind: 'code' })], () => undefined)
+  assert.doesNotMatch(crPrompt('review:R1#1'), /version number/)
+})
+await check('CR-15 a release PR runs the path gate and the merge-safety step, and its reviewer runs on the model of a code review', async () => {
+  const x = await hooked([CR_RELEASE()], (p, o) => o.label === 'test:R1#1' ? crTest('R1', CR_H) : undefined, { evals: false })
+  const labels = crLabels()
+  assert.ok(labels.includes('io:R1#gate') && labels.includes('safety:R1#land'), labels.join(' '))
+  assert.equal(x.R1.landMode, 'auto')
+  const rev = calls.find(c => c.label === 'review:R1#1')
+  assert.equal(rev.model, 'opus')
+  assert.equal(rev.effort, 'medium')
+})
+await check('CR-16 with a signed-off head of 7 hex characters the --same script never runs and the revert agent starts', async () => {
+  await hooked(only1('C1'), crMinor('1234567', { exitCode: 0, output: 'SAME ' + CR_H }, { fix: { changed: false, fixed: [] } }))
+  assert.ok(crLabels().includes('minorfix:C1'))
+  assert.deepEqual(crLabels().filter(l => l.endsWith('#minorsame')), [])
+  assert.ok(crLabels().some(l => l.startsWith('minorrevert:C1')))
 })

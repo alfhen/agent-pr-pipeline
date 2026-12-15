@@ -376,15 +376,18 @@ const noteQa = (pr, loopState, qa) => {
   return [...seen].filter(([, v]) => v.state === 'open').map(([name, v]) => ({ severity: 'major', title: `QA scenario failed: ${name}`, detail: v.detail }))
 }
 const reviewStep = pr => (pr.kind === 'plan' || pr.kind === 'docs') ? STEPS.reviewDocs : STEPS.review
-const productRuns = pr => A.productReview !== false && (pr.kind === 'plan' || (A.productReview === 'all' && pr.kind !== 'docs'))
-const docsRuns = pr => pr.kind !== 'docs' && pr.kind !== 'plan' && A.docsUpdate !== false && pr.docsUpdate !== false
+// A release PR holds a version number and release text only, so one reviewer reads it and no other review, evals writer, docs step or minor pass runs.
+const KINDS = ['code', 'plan', 'docs', 'release']
+const badKind = pr => pr.kind !== undefined && pr.kind !== null && !KINDS.includes(pr.kind)
+const productRuns = pr => A.productReview !== false && (pr.kind === 'plan' || (A.productReview === 'all' && pr.kind !== 'docs' && pr.kind !== 'release'))
+const docsRuns = pr => pr.kind !== 'docs' && pr.kind !== 'plan' && pr.kind !== 'release' && A.docsUpdate !== false && pr.docsUpdate !== false
 // A resume whose history holds a minor1 row already had its one pass.
 const hasMinorRow = pr => !!(pr.resume && (pr.resume.history || []).some(r => r && r.round === 'minor1'))
-const minorPassRuns = pr => pr.kind !== 'docs' && pr.kind !== 'plan' && !pr.skipImpl && !hasMinorRow(pr)
+const minorPassRuns = pr => pr.kind !== 'docs' && pr.kind !== 'plan' && pr.kind !== 'release' && !pr.skipImpl && !hasMinorRow(pr)
 const DOCS_ROUNDS = A.docsRounds || 2
 const BOT_CHECK_ROUNDS = A.botCheckRounds || 2
-const qaRuns = pr => pr.kind !== 'docs' && pr.kind !== 'plan' && A.qa !== false && pr.qa !== false && (A.qa === 'all' || !!pr.qa)
-const archRuns = pr => pr.kind !== 'docs' && !!ARCH && A.architectureReview !== false && !(pr.quickState && pr.quickState.skipArch)
+const qaRuns = pr => pr.kind !== 'docs' && pr.kind !== 'plan' && pr.kind !== 'release' && A.qa !== false && pr.qa !== false && (A.qa === 'all' || !!pr.qa)
+const archRuns = pr => pr.kind !== 'docs' && pr.kind !== 'release' && !!ARCH && A.architectureReview !== false && !(pr.quickState && pr.quickState.skipArch)
 const decided = pr => (pr.architectureDecision ? `\nArchitecture decision by the maintainer for this PR (settled; follow it): ${pr.architectureDecision}` : '')
   + (pr.productDecision ? `\nProduct scope decision by the maintainer for this PR (settled; follow it): ${pr.productDecision}` : '')
 const AGENT_PREFIX = A.agentPrefix === undefined ? 'agent-pr-pipeline:' : A.agentPrefix
@@ -772,6 +775,8 @@ const cloneTo = (dir, pr) => `\`rm -rf ${TMP}/${dir} && git clone https://github
 const headIn = pr => `You are in a fresh git worktree of ${REPO}. Check out the branch's head there: \`git checkout --detach origin/${pr.branch}\`. Do not clone the repo. The repo already holds what was pushed to ${pr.branch}, so do not fetch, unless git says origin/${pr.branch} is not there: then run \`git fetch origin ${pr.branch}\` once and check it out again.`
 // The reviewer reads the head from its worktree's repo, which a push from elsewhere can leave behind the tester's fresh
 // clone: a round whose two heads differ saw no one head, so nothing it found or passed counts.
+// The one gate for a head that an agent named. Hex holds no shell character, no flag and no path.
+const shaOf = t => typeof t === 'string' && /^[0-9a-f]{7,40}$/.test(t) ? t : 'unknown'
 const headsDiffer = (a, b) => !!a && !!b && !a.startsWith(b) && !b.startsWith(a)
 // A review that names no head cannot show which one it read, so it counts as moved.
 const headMoved = (test, review) => !review.headSha
@@ -893,11 +898,18 @@ ${designRulesText(pr)}
 ${prBlock(pr, false)}`
 
 const reviewEvalRule = `Every blocker and major of yours needs an \`eval\`: { kind, statement, check }. \`kind\` is one of ${EVAL_KINDS.join(', ')}. For behaviour that worked on the default branch and that the PR broke, use kind \`regression\`. \`statement\` is one plain sentence about what must be true. \`check\` is the command or steps and the expected result, so a verifier can run it, and it must fail while the weakness is there. An eval whose check only reads a text, or runs a test that only reads a text, has the kind \`quality bar\`, and a blocker or major about what the code does when it runs needs an eval whose check runs the code. A blocker or major with no eval is sent back to you once, and then it stops the PR. A failed invariant needs no eval.`
-const reviewPrompt = (pr, round, history, siblings, stopOnConflict = false, withEvals = false) => `${ctx(pr)}
+// From round 2 of a plan PR the reviewer reads what changed since the head the last round reviewed. The workflow cannot see its clone, so the text says what to do when the diff fails.
+const planRoundText = (round, fromSha) => `
+This is round ${round}. Round ${round - 1} reviewed the head ${fromSha}. Read \`git diff ${fromSha}..HEAD\` first, then the open findings in the earlier rounds below. Then do one pass over the rest of the plan. Use at most 20 tool calls in all. When the calls are used up, stop reading and name in the summary the parts you did not read again. Report a new finding on text that did not change only when a builder would build the wrong thing or could not meet an Acceptance line. When \`git diff ${fromSha}..HEAD\` fails, for example because the head is not in your clone, review the whole plan as in round 1 and say in the summary that the diff could not be read.
+`
+const releaseRuleText = `
+This is a release PR, and no other review reads it. A change that is not a version number, release text or the manifest is a blocker.
+`
+const reviewPrompt = (pr, round, history, siblings, stopOnConflict = false, withEvals = false, fromSha = null) => `${ctx(pr)}
 
 Task: review the branch against ${SPEC ? `${SPEC} and ` : ''}${ref(pr)}.
 ${headIn(pr)} The diff is \`git diff origin/HEAD...HEAD\`.
-${pr.kind === 'plan' ? `Check each entry's Acceptance line against the plan's decisions: a line that says a test or file "passes unchanged" while a decision changes a limit, name or default that it hard-codes cannot be met. Report it as a blocker; the fix is to edit the plan. Check that each issue an entry closes is fully settled by that entry alone, and report an entry that closes an issue it fixes only in part as a blocker or major. A list in a plan entry names the likely members and the rule: do not rank the completeness of that list as blocker or major. A statement of the entry that a member breaks keeps the rank of the rank list. For a plan PR the plan entry holds the list, not a commit message. Report an entry that adds or changes a script, a workflow step or a role agent and has no QA line that runs it read-only on real input as a major.\n` : stopOnConflict ? `If a blocker or major cannot be fixed without breaking the Touches line or an Acceptance line of the entry, start its title with \`plan conflict:\`. The loop then stops for a person.` : ''}
+${pr.kind === 'release' ? releaseRuleText : ''}${pr.kind === 'plan' && fromSha ? planRoundText(round, fromSha) : ''}${pr.kind === 'plan' ? `Check each entry's Acceptance line against the plan's decisions: a line that says a test or file "passes unchanged" while a decision changes a limit, name or default that it hard-codes cannot be met. Report it as a blocker; the fix is to edit the plan. Check that each issue an entry closes is fully settled by that entry alone, and report an entry that closes an issue it fixes only in part as a blocker or major. A list in a plan entry names the likely members and the rule: do not rank the completeness of that list as blocker or major. A statement of the entry that a member breaks keeps the rank of the rank list. For a plan PR the plan entry holds the list, not a commit message. Report an entry that adds or changes a script, a workflow step or a role agent and has no QA line that runs it read-only on real input as a major.\n` : stopOnConflict ? `If a blocker or major cannot be fixed without breaking the Touches line or an Acceptance line of the entry, start its title with \`plan conflict:\`. The loop then stops for a person.` : ''}
 Return headSha, a summary, the findings (give each blocker and major a \`theme\`: reuse the name from an earlier round when it is the same weakness), the sweep (for each blocker and major: the sibling places you checked and those with the same weakness) and, when the plan entry or brief has an Invariants line, \`invariants\`: one row per invariant, with holds and evidence.
 
 ${pr.deviations && pr.deviations.length ? `The implementer reports these deviations from the entry:\n${JSON.stringify(pr.deviations, null, 1)}\nRule on each one: accepted, or a finding. A change outside the entry's Touches line is a finding unless the entry or a plan rule allows it.\n\n` : ''}Honour a threat model that the plan, the notes or the context states: do not report as a blocker or major an attack it rules out. When none is stated and your findings keep going around one check, say so in the summary. When a finding asks for a complete set that only a run of the code or of the tests can give, write one finding that states the rule, and ask the builder to find the set by a run and to list it in the message of the commit that applies the rule. Two examples: every form of input that a parser must refuse, and every test whose expected result a change alters. In a later round, read the commit messages of the branch (git log) and check that the list is there and that the rule was applied. A member of the set that you find and the list lacks is a minor about the list only. When the code does not meet the rule for a member in a run, the finding is about the code and keeps the rank of the rank list: at least major, never a minor, on a path that real runs take. A finding that shows the rule itself is wrong is ranked blocker or major and says why the rule is wrong.
@@ -1512,13 +1524,15 @@ async function reviewLoop(pr, startRound, history, minors, loopState) {
   const fixerBeforeLoop = !!(pr.skipImpl || pr.resume)
   const halt = (reason, more) => { history[history.length - 1].stop = reason; return { signedOff: false, ...more, reason } }
   let passedWithoutChange = []
+  let lastReviewed = 'unknown'
   for (let round = startRound; round < startRound + max; round++) {
     const evalMode = verifies(pr)
+    const fromSha = pr.kind === 'plan' && lastReviewed !== 'unknown' ? lastReviewed : null
     const wantArch = archRuns(pr) && (!loopState.reviewed || loopState.fixed || pr.kind === 'plan')
     const wantProduct = productRuns(pr) && !loopState.reviewed
     const wantQa = qaRuns(pr) && (!loopState.reviewed || loopState.qaOpen.length > 0)
     const reviewers = () => [
-      () => call('review', pr, reviewPrompt(pr, round, history, loopState.siblings, true, true), `review:${pr.id}#${round}`, { schema: REVIEW }),
+      () => call('review', pr, reviewPrompt(pr, round, history, loopState.siblings, true, true, fromSha), `review:${pr.id}#${round}`, { schema: REVIEW }),
       () => wantArch ? call('arch', pr, archPrompt(pr, round, pr.kind === 'plan' ? loopState.reports : [], [...new Set(history.flatMap(h => h.themes || []))], round > 1 || fixerBeforeLoop), `arch:${pr.id}#${round}`, { schema: ARCHREV }) : Promise.resolve(null),
       () => wantProduct ? call('product', pr, productPrompt(pr, round), `product:${pr.id}#${round}`, { schema: PRODUCT }) : Promise.resolve(null),
       () => wantQa ? call('qa', pr, qaPrompt(pr, round, loopState.qaOpen, loopState.qaScenarios), `qa:${pr.id}#${round}`, { schema: QA }) : Promise.resolve(null),
@@ -1547,6 +1561,7 @@ async function reviewLoop(pr, startRound, history, minors, loopState) {
     }
     const ran = !!review
     if (ran) loopState.reviewed = true
+    if (ran) lastReviewed = shaOf(review.headSha || (test && test.headSha))
     if (ran && wantArch && !arch) return { signedOff: false, reason: 'architecture reviewer failed' }
     if (ran && wantProduct && !product) return { signedOff: false, reason: 'product reviewer failed' }
     if (ran && wantQa && !qa) return { signedOff: false, reason: 'QA agent failed' }
@@ -1713,6 +1728,8 @@ async function branchHead(pr, label = 'minorhead') {
 
 // The branch head, only when a script finds its tree equal to the signed-off one. The reverting agent's own sha is never trusted.
 async function restoredHead(pr, signedSha) {
+  // The script refuses a short head, so it never runs with one.
+  if (!/^[0-9a-f]{40}$/.test(signedSha)) return null
   const io = await ioCall(pr, `io:${pr.id}#minorsame`, 'gate-files.sh', `${REPO} --same ${signedSha} ${pr.branch}`)
   const m = io && io.exitCode === 0 ? /^SAME (\S+)$/m.exec(io.output) : null
   return m ? m[1] : null
@@ -1720,6 +1737,9 @@ async function restoredHead(pr, signedSha) {
 
 // Puts the branch back to the signed-off state with a new commit; two tries. Null when both fail or the script finds a difference.
 async function minorRestore(pr, signedSha) {
+  // The branch may already be at the signed-off state, for example when the fixer changed nothing. No agent is needed then.
+  const same = PLUGIN_ROOT ? await restoredHead(pr, signedSha) : null
+  if (same) return { reverted: true, headSha: same }
   for (let attempt = 1; attempt <= 2; attempt++) {
     const rev = await call('minorRevert', pr, minorRevertPrompt(pr, signedSha, attempt - 1), `minorrevert:${pr.id}${attempt === 1 ? '' : '#2'}`, { schema: MINORREVERT }).catch(() => null)
     if (!rev || !rev.reverted) continue
@@ -1727,6 +1747,12 @@ async function minorRestore(pr, signedSha) {
     if (headSha) return { ...rev, headSha }
   }
   return null
+}
+
+// The name of a failed check and the first line of its log that is not empty, one line and at most 200 characters.
+const failedCheckText = c => {
+  const line = String(c.log || '').split('\n').map(l => l.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()).find(l => l)
+  return line ? `${c.name}: ${line.slice(0, 200)}` : c.name
 }
 
 // Reviewers may add a line number or a ./ prefix to a file.
@@ -1790,7 +1816,7 @@ async function minorPass(pr, signedSha, history, minors) {
     }
     log(`${pr.id} minor check: tests ${outcome.pass ? 'pass' : 'fail'}, ${split.blocking.length} blockers/majors`)
     if (outcome.nothingRan) why = 'tests did not run'
-    else if (!outcome.pass) why = `tests failed: ${outcome.failed.map(c => c.name).join(', ')}`
+    else if (!outcome.pass) why = `tests failed: ${outcome.failed.map(failedCheckText).join(', ')}`
     else if (split.blocking.length) why = `the check found ${split.blocking.length} blockers or majors`
     else noteTest(pr, outcome)
   }
@@ -2083,7 +2109,7 @@ async function runPR(input) {
 }
 
 const PR_TEXT = /\b(?:PR|pull request)\s+(?:body|title|description)\b|\bcloses?\s+#\d+|\bcloses line\b/i
-const evalsRuns = pr => pr.kind !== 'plan' && pr.kind !== 'docs'
+const evalsRuns = pr => pr.kind !== 'plan' && pr.kind !== 'docs' && pr.kind !== 'release'
 const reasonOf = v => typeof v === 'string' ? v.trim() : ''
 const metaOf = (x, pr) => ({ noErrorPath: reasonOf(x && x.noErrorPath), noReference: reasonOf(x && x.noReference), algorithm: !!((x && x.algorithm) || pr.algorithm) })
 
@@ -2265,6 +2291,7 @@ const stopMark = (history, reason) => {
   if (last && !last.stop) history.push({ round: 'stop', stop: reason })
 }
 async function runPRSteps(input) {
+  if (badKind(input)) return { id: input.id, ready: false, reason: `unknown kind: ${String(input.kind).slice(0, 40)}` }
   let pr = input
   let quickMinors = []
   let quickProduct = null
@@ -2400,12 +2427,15 @@ async function runPRSteps(input) {
   if (verifies(pr)) ciChecksState[pr.id] = await ciChecksOf(pr)
   const loopState = { fixed: false, reviewed: false, themes: [], siblings: [], reports: [], product: quickProduct, qa: [], qaOpen: [], qaScenarios: new Map() }
   let loop = await reviewLoop(pr, lastRound(history) + 1, history, minors, loopState)
+  if (loop.signedOff) loop.headSha = shaOf(loop.headSha)
   if (!loop.signedOff) return marked({ id: pr.id, ready: false, reason: loop.reason, history, lastFindings: loop.lastFindings, ...(loop.fixSummary ? { fixSummary: loop.fixSummary } : {}), ...(loop.worktree ? { worktree: loop.worktree } : {}), escalation: loop.escalation, conflict: loop.conflict, architecture: loopState.reports, product: loopState.product, ...minorsOut(), ...rerunFix(), ...evalsOut() })
 
   let pass = { fixed: [], report: null }
-  if (minorPassRuns(pr)) {
+  if (minorPassRuns(pr) && loop.headSha === 'unknown') {
+    if (minors.some(m => m && m.file)) untestedFor(pr).pass.push('head not a sha')
+  } else if (minorPassRuns(pr)) {
     pass = await minorPass(pr, loop.headSha, history, minors)
-    loop.headSha = pass.headSha
+    loop.headSha = shaOf(pass.headSha)
   }
   // Unchecked pass commits stay on the head, so a later test run on it fails for a reason no later agent can fix. Those steps
   // are skipped and listed as untested, and a person merges.
@@ -2416,9 +2446,9 @@ async function runPRSteps(input) {
   let docs = null
   if (docsRuns(pr) && redHead) untestedFor(pr).pass.push('docs not updated: the minor pass commits are still on the branch')
   else if (docsRuns(pr)) {
-    const d = await docsStep(pr, loop.headSha, history, minors)
+    const d = await docsStep(pr, loop.headSha === 'unknown' ? '' : loop.headSha, history, minors)
     if (!d.ok) return marked({ id: pr.id, ready: false, reason: d.reason, history, lastFindings: d.lastFindings, docs: d.docs, ...minorsOut(), architecture: loopState.reports, product: loopState.product, ...rerunFix(), ...evalsOut() })
-    loop.headSha = d.headSha
+    loop.headSha = shaOf(d.headSha)
     docs = { changed: d.docs.changed, files: d.docs.files || [], summary: d.docs.summary }
   }
 
@@ -2453,11 +2483,11 @@ async function runPRSteps(input) {
 
   if (redHead) untestedFor(pr).pass.push('bots not waited for or answered: the minor pass commits are still on the branch')
   const b = redHead ? { ok: true, headSha: loop.headSha, lateMinors: [] } : noteBots(pr, n, await bots(pr, n, loop.headSha, opened.issuesCreated || [], history, minors))
-  if (!b.ok) return marked({ id: pr.id, ready: false, reason: b.reason, history, prNumber: n, headSha: b.headSha, codeChangedByBots: botCodeChanged(b), lastFindings: b.lastFindings, worktree: b.worktree, untested: untestedOf(pr), ...report, ...afterBots(b), ...rerunFix(), ...evalsOut() })
+  if (!b.ok) return marked({ id: pr.id, ready: false, reason: b.reason, history, prNumber: n, headSha: b.headSha, codeChangedByBots: botCodeChanged(b), lastFindings: b.lastFindings, worktree: b.worktree, untested: untestedOf(pr), ...report, minorPass: pass.report, ...afterBots(b), ...rerunFix(), ...evalsOut() })
   const { wait, answer } = b
   const headSha = b.headSha
   const sync = await syncUntested(pr, n, openedUntested)
-  if (!sync.ok) return marked({ id: pr.id, ready: false, reason: sync.reason, history, prNumber: n, headSha, codeChangedByBots: botCodeChanged(b), untested: untestedOf(pr), ...report, ...afterBots(b), ...rerunFix(), ...evalsOut() })
+  if (!sync.ok) return marked({ id: pr.id, ready: false, reason: sync.reason, history, prNumber: n, headSha, codeChangedByBots: botCodeChanged(b), untested: untestedOf(pr), ...report, minorPass: pass.report, ...afterBots(b), ...rerunFix(), ...evalsOut() })
   const end = await endFacts(pr, n, headSha)
   const landing = end.ok || end.red ? await landFor(pr, n, end.head) : {}
   const result = {
@@ -2601,7 +2631,7 @@ if (needsGoals) {
 await sweepStart()
 // Every quick PR is set up before any is built, so two that touch one file can be told apart: the later one waits for a later wave.
 const setupOf = {}
-await parallel(A.prs.filter(pr => pr.quick).map(pr => async () => { setupOf[pr.id] = await quickSetup(pr) }))
+await parallel(A.prs.filter(pr => pr.quick && !badKind(pr)).map(pr => async () => { setupOf[pr.id] = await quickSetup(pr) }))
 const building = []
 for (const pr of A.prs) {
   const q = setupOf[pr.id]
