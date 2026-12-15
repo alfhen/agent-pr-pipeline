@@ -269,7 +269,7 @@ test('a bot that approved the head clears by the old way and prints no clean rev
 test('bot-status.sh prints the bare login in seenHead and keeps its keys', () => {
   const x = run(pr794(), { script: 'bot-status.sh' })
   const j = JSON.parse(x.out.trim().split('\n').at(-1))
-  assert.deepEqual(Object.keys(j), ['head', 'approvedBy', 'seenHead', 'finishedOnHead', 'pending', 'openThreads', 'reviewBodies'])
+  assert.deepEqual(Object.keys(j), ['head', 'approvedBy', 'seenHead', 'finishedOnHead', 'pending', 'openThreads', 'reviewBodies', 'threadRanks', 'reviewIds', 'reviewItems', 'answered'])
   assert.deepEqual(j.approvedBy, [`${BOT} (clean review)`])
   assert.deepEqual(j.seenHead, [BOT])
 })
@@ -1181,4 +1181,20 @@ test('NL-R1-1 the real review 6321561610 (count line 2, two markers, two Minor i
   const marker = /\n<!-- actionable-inline:[0-9a-f]{64} -->(?=\n<!-- actionable-inline)/
   exact(run(nlBody(two(), (b) => b.replace(marker, ''))), NL_OUTSIDE('6321561610'))
   exact(run(nlBody(two(), (b) => b.replace('\n---\n', '\n<!-- actionable-inline:' + 'a'.repeat(64) + ' -->\n---\n'))), NL_OUTSIDE('6321561610'))
+})
+
+test('BA-17 bot-status.sh reads the items of a real review body, and a body it cannot read is one item with no rank', () => {
+  const fx0 = () => fixture('nl-pr975-6323728603.json')
+  const items = (fx) => lastJson(run(fx, { script: 'bot-status.sh' })).reviewItems
+  assert.deepEqual(items(fx0()).map((i) => [i.item, i.rank]), [[0, 'Minor'], [1, 'Minor']])
+  const major = fx0()
+  const body = major.reviews[0].body
+  const at = body.lastIndexOf('alt="Minor"')
+  major.reviews[0].body = body.slice(0, at) + 'alt="Major"' + body.slice(at + 'alt="Minor"'.length)
+  assert.ok(major.reviews[0].body.includes('alt="Major"'))
+  assert.deepEqual(items(major).map((i) => [i.item, i.rank]), [[0, 'Minor'], [1, 'Major']])
+  const free = fx0()
+  free.reviews[0].body += '\nOne line of free text.\n'
+  assert.ok(free.reviews[0].body.includes('One line of free text.'))
+  assert.deepEqual(items(free).map((i) => [i.item, i.rank]), [[0, '']])
 })

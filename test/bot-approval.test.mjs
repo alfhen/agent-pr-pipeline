@@ -63,7 +63,7 @@ test('bot-status.sh strips every suffix that bot-approval.jq can print', () => {
 
 const P = 'repos__o__r'
 const PULL = `${P}__pulls__7`
-const KEYS = ['head', 'approvedBy', 'seenHead', 'finishedOnHead', 'pending', 'openThreads', 'reviewBodies']
+const KEYS = ['head', 'approvedBy', 'seenHead', 'finishedOnHead', 'pending', 'openThreads', 'reviewBodies', 'threadRanks', 'reviewIds', 'reviewItems', 'answered']
 const rv = (state, commit, login = BOT, id = 1) => ({ ...review(state, commit, login), id })
 const thread = (id, login = BOT) => ({ id, in_reply_to_id: null, user: { login }, pull_request_review_id: 1 })
 const reply = (to, login = 'alfhen', id = 900 + to) => ({ id, in_reply_to_id: to, user: { login } })
@@ -557,4 +557,80 @@ test("the old checkbox line still passes rule A", () => {
   })
   assert.ok(!body902(fx).body.includes("Ask CodeRabbit"))
   assert.deepEqual(run902(fx), CLEAN)
+})
+
+// BA: the finding lists of bot-status.sh, on the real CodeRabbit text of test/fixtures/clean-review.
+const fixtureOf = (name) => JSON.parse(readFileSync(join(root, 'test/fixtures/clean-review', name), 'utf8'))
+const statusOfFixture = (fx, { user = fx.user } = {}) => {
+  const s = setup({ reviews: fx.reviews, comments: fx.comments, checks: [], extra: {} })
+  const put = (name, v) => writeFileSync(join(s.fx, name), JSON.stringify(v))
+  const pull = { merged: false, mergeable: true, head: { sha: fx.head, ref: 'feat/x', repo: { full_name: 'o/r' } } }
+  put(`${PULL}.json`, pull)
+  put(`${P}__commits__${fx.head}__check-runs.json`, { check_runs: fx.checks })
+  put(`${P}__commits__${fx.head}__check-suites.json`, { total_count: 0, check_suites: [] })
+  put('user.json', { login: user })
+  put(`${P}__issues__7__comments.json`, fx.issueComments)
+  put(`${PULL}__files.json`, [])
+  const r = status(s)
+  assert.equal(r.code, 0, r.out)
+  return JSON.parse(r.stdout.trim().split('\n').at(-1))
+}
+const only = (fx, id) => { fx.comments = fx.comments.filter((c) => c.id === id); return fx }
+
+test('BA-14 the status line gives the rank word of a real CodeRabbit comment, and counts only bot logins', () => {
+  const nl = () => fixtureOf('nl-pr977-6327239494.json')
+  const a = statusOfFixture(only(nl(), 4910341123))
+  assert.deepEqual(a.threadRanks, { 4910341123: 'Minor' })
+  assert.equal(a.openThreads, 1)
+  const old = fixtureOf('pr794-33b6f35.json')
+  assert.ok(old.comments.some((c) => c.in_reply_to_id === 4576473406))
+  assert.deepEqual(statusOfFixture(only(old, 4576473406)).threadRanks, { 4576473406: 'Major' })
+  const other = only(nl(), 4910341123)
+  assert.equal(other.comments[0].user.login, 'coderabbitai[bot]')
+  other.comments[0].user.login = 'gitar-fan'
+  assert.deepEqual(statusOfFixture(other).threadRanks, {})
+  const html = only(nl(), 4910341123)
+  html.comments[0].body = '<!-- a note -->\n\n**Minor** · x'
+  assert.equal(statusOfFixture(html).threadRanks[4910341123], 'Minor')
+  html.comments[0].body = `${'A'.repeat(30)} · x`
+  assert.equal(statusOfFixture(html).threadRanks[4910341123], 'A'.repeat(20))
+  const rev = fixtureOf('nl-pr975-6323728603.json')
+  const e = statusOfFixture(rev)
+  assert.ok(e.reviewIds.includes(6323728603))
+  assert.deepEqual(e.reviewItems, [{ review: 6323728603, item: 0, rank: 'Minor' }, { review: 6323728603, item: 1, rank: 'Minor' }])
+  const many = nl()
+  many.comments = Array.from({ length: 300 }, (_, i) => ({ id: 4910000000 + i, in_reply_to_id: null, user: { login: 'coderabbitai[bot]' }, pull_request_review_id: 1, body: '**Minor** · Functional Correctness · Quick win\n\ntext' }))
+  const f = exec(Object.assign(setup({ reviews: many.reviews, comments: many.comments }), {}), 'bot-status.sh', ['o/r', '7'])
+  assert.equal(f.code, 0, f.out)
+  const line = f.stdout.trim().split('\n').at(-1)
+  assert.equal(Object.keys(JSON.parse(line).threadRanks).length, 300)
+  assert.ok(Buffer.byteLength(line) < 12500, String(Buffer.byteLength(line)))
+})
+
+test('BA-20 the answered list counts only replies and answer comments of the own account', () => {
+  const t = () => ({ id: 31, in_reply_to_id: null, user: { login: BOT }, pull_request_review_id: 1, body: '**Major** · x' })
+  const mk = (replyBy) => setup({ reviews: [rv('COMMENTED', OLD)], comments: [t(), reply(31, replyBy)] })
+  const mine = JSON.parse(status(mk('alfhen')).stdout.trim().split('\n').at(-1))
+  assert.deepEqual(mine.answered, [{ source: 'thread', id: 31, rank: 'Major' }])
+  assert.deepEqual(mine.threadRanks, {})
+  const theirs = JSON.parse(status(mk('someone-else')).stdout.trim().split('\n').at(-1))
+  assert.deepEqual(theirs.answered, [])
+  assert.deepEqual(theirs.threadRanks, { 31: 'Major' })
+  const base = fixtureOf('nl-pr975-6323728603.json')
+  const withAnswer = (login) => {
+    const fx = fixtureOf('nl-pr975-6323728603.json')
+    fx.issueComments.push({ id: 5, user: { login }, body: `<!-- pipeline-bot-answer head=${fx.head} -->\n<!-- pipeline-reviews 6323728603 -->\nNote, not filed: x y` })
+    return fx
+  }
+  assert.equal(base.user, 'alfhen')
+  const own = withAnswer('alfhen')
+  assert.equal(own.issueComments.at(-1).user.login, 'alfhen')
+  const a = statusOfFixture(own)
+  assert.deepEqual(a.answered.map((x) => [x.source, x.id, x.item]), [['review', 6323728603, 0], ['review', 6323728603, 1]])
+  assert.ok(!a.reviewIds.includes(6323728603))
+  const foreign = withAnswer('someone-else')
+  assert.equal(foreign.issueComments.at(-1).user.login, 'someone-else')
+  const b = statusOfFixture(foreign)
+  assert.deepEqual(b.answered, [])
+  assert.ok(b.reviewIds.includes(6323728603))
 })
