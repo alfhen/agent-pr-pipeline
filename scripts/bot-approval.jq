@@ -288,11 +288,11 @@ def fourthWhy:
     elif $problems != [] then "clean review: rule A: " + $problems[0]
     else null end;
 # With --arg items 1 --argjson ids [<review id>, ...] the output is the items of those reviews, for bot-status.sh: one {review, item, rank} for each item of a body that
-# parseBody reads, in the order of itemBlocks, with the rank word cut to 20 letters. A body that parseBody cannot read gives one item with an empty rank.
+# parseBody reads, in the order of itemBlocks, with the rank word cut to 20 letters. A body that parseBody cannot read, or one with a block whose count does not fit, gives one item with an empty rank.
 def itemsOf($ids):
   [$ids[] as $id | ($in.reviews[] | select(.id == $id)) as $rv
     | ($rv.body // "" | gsub(frameComment; "") | gsub("^\\s+|\\s+$"; "") | parseBody) as $p
-    | (if $p == null then [{w: ""}] else (itemBlocks($p) | map(.items) | add // []) end) as $items
+    | (if $p == null or any(itemBlocks($p)[]; .countsFit | not) then [{w: ""}] else (itemBlocks($p) | map(.items) | add // []) end) as $items
     | range(0; $items | length) as $i
     | {review: $id, item: $i, rank: ($items[$i].w // "" | gsub("[^A-Za-z]"; "") | .[0:20])}];
 ($old | map(sub(" \\(.*\\)$"; ""))) as $oldLogins
