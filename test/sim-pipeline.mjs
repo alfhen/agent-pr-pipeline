@@ -8539,7 +8539,7 @@ const baPr = (extra = {}) => [{ id: 'BA', title: 't', branch: 'b-ba', ...extra }
 const baStatus = (o, over = {}) => ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: lastHead.BA, approvedBy: [], seenHead: [], finishedOnHead: [], pending: [], openThreads: 0, reviewBodies: 0, threadRanks: {}, reviewIds: [], reviewItems: [], answered: [], ...over }) })
 const baRow = (id, action = 'declined', extra = {}) => ({ source: 'thread', id, title: `title ${id}`, rankText: 'Major', action, reason: `reason ${id}`, ...extra })
 const baRowsIn = prompt => JSON.parse(/(`{3,})json\n([\s\S]*?)\n\1\n/.exec(prompt)[2])
-const baHolds = holds => (p, o, rows) => ({ verdicts: rows.map(r => ({ row: r.row, holds: holds(r), why: 'because' })), headSha: lastHead.BA })
+const baHolds = (holds, headSha) => (p, o, rows) => ({ verdicts: rows.map(r => ({ row: r.row, holds: holds(r), why: 'because' })), headSha: headSha || (/The head must be ([0-9a-f]{40})/.exec(p) || [])[1] || lastHead.BA })
 const baThreads = (ranks, extra = {}) => ({ threadRanks: ranks, openThreads: Object.keys(ranks).length, ...extra })
 // Runs one PR through the bot step. first and later are the status lines of the first read and of a later read in the run.
 const ba = async ({ first = {}, later = {}, answer = { codeChanged: false }, verdict = baHolds(() => true), review, test, hook, rounds = 2, pr = {}, ids = ['BA'] } = {}) => {
@@ -8588,8 +8588,7 @@ await check('BA-2 a declined major whose verdict does not hold is fixed and then
   const y = await ba({ first, answer, verdict: notHolding, rounds: 1 })
   assert.ok(!y.labels.some(l => l.startsWith('fix:')))
   assert.equal(y.r.ready, false)
-  assert.ok(y.r.reason.startsWith('bot answer: declined major does not hold: '), y.r.reason)
-  assert.ok(y.r.reason.includes('title 101'))
+  assert.equal(y.r.reason, 'bot answer: declined major does not hold: title 101')
   const z = await ba({ first, answer, verdict: notHolding, rounds: 2, review: () => reviewOf([f('major', 'still wrong')]) })
   assert.equal(z.labels.filter(l => l.startsWith('fix:')).length, 1)
   assert.notEqual(z.r.ready, true)
@@ -8644,11 +8643,27 @@ await check('BA-6 a declined-findings call that returns nothing or leaves one ma
   const a = await ba({ first, answer, rounds: 1, verdict: () => null })
   assert.ok(a.declined.length >= 1)
   assert.notEqual(a.r.ready, true)
+  const bothFail = await ba({ first, answer, rounds: 1, verdict: baHolds(() => false) })
+  assert.ok(bothFail.r.reason.startsWith('bot answer: declined major does not hold: ') && bothFail.r.reason.includes('title 101') && bothFail.r.reason.includes('title 102'))
+  assert.equal(a.r.reason, bothFail.r.reason)
+  const rowsIn = bothFail.declined[0].prompt
+  const R1 = baRowsIn(rowsIn).find(r => r.id === 101).row
+  const R2 = baRowsIn(rowsIn).find(r => r.id === 102).row
+  const ok = row => ({ row, holds: true, why: 'x' })
+  const give = vs => () => ({ verdicts: vs, headSha: lastHead.BA })
+  assert.equal((await ba({ first, answer, rounds: 1, verdict: give([ok(R1), ok(R2)]) })).r.ready, true)
+  const bogus = [Math.max(R1, R2) + 1, Math.min(R1, R2) - 1, String(R1)]
+  for (const row of bogus) assert.ok(row !== R1 && row !== R2)
+  const c3 = await ba({ first, answer, rounds: 1, verdict: give([ok(R2), ...bogus.map(ok)]) })
+  assert.equal(c3.r.reason, 'bot answer: declined major does not hold: title 101')
+  const both = [{ row: R1, holds: false, why: 'x' }, ok(R1), ok(R2)]
+  assert.equal(both.filter(v => v.row === R1).length, 2)
+  const c4 = await ba({ first, answer, rounds: 1, verdict: give(both) })
+  assert.equal(c4.r.reason, 'bot answer: declined major does not hold: title 101')
   const b = await ba({ first, answer, rounds: 1, verdict: baHolds(r => r.row === 1) })
   assert.equal(b.declined.length, 1)
   assert.notEqual(b.r.ready, true)
-  assert.ok(b.r.reason.startsWith('bot answer: declined major does not hold: '), b.r.reason)
-  assert.ok(b.r.reason.includes('title 102') && !b.r.reason.includes('title 101'))
+  assert.equal(b.r.reason, 'bot answer: declined major does not hold: title 102')
   const c = await ba({ first, answer, rounds: 1, verdict: baHolds(() => true) })
   assert.equal(c.r.ready, true)
 })
@@ -8666,9 +8681,12 @@ await check('BA-7 a plan conflict in the bot check stops the PR before any fixer
   const c = await ba({ first, answer: pushed, pr: { kind: 'plan', skipImpl: true }, ...conflict('plan conflict: x') })
   assert.ok(c.labels.includes('fix:BA#bots1'))
   assert.notEqual(c.r.reason, 'needs human: plan conflict')
-  const d = await hooked(only1('L1'), (p, o) => o.label === 'landreview:L1#1' ? reviewOf([f('major', 'plan conflict: x')]) : undefined)
-  assert.ok(calls.some(x => x.label === 'fix:L1#land1') || fixCalls('L1').length >= 1 || d.L1.reason !== 'needs human: plan conflict')
-  assert.notEqual(d.L1.reason, 'needs human: plan conflict')
+  land.landOutput.add('LA')
+  let d
+  try { d = await hooked(LANDS, (p, o) => o.label === 'landreview:LA#1' ? reviewOf([f('major', 'plan conflict: x')]) : undefined) } finally { for (const k of Object.keys(land)) land[k] = new Set() }
+  assert.equal(calls.find(x => x.label === 'landreview:LA#1') !== undefined, true)
+  assert.ok(calls.some(x => x.label === 'fix:LA#land1'), 'the land-fix check starts its fixer')
+  assert.notEqual(d.LA.reason, 'needs human: plan conflict')
   const PHRASE = 'decisions anywhere in the plan (the entry, Scope and Not in, Rules for every PR, Flagged concerns)'
   assert.ok(a.seen.find(c => c.label === 'botreview:BA#1').prompt.includes(PHRASE))
   const prompts = {}
@@ -8781,6 +8799,9 @@ await check('BA-15 a major whose only row says none or an unknown action, or fix
     assert.equal(x.declined.length, 1, JSON.stringify(rows.map(r => r.action)))
     assert.ok(baRowsIn(x.declined[0].prompt).some(r => r.id === 101))
     assert.notEqual(x.r.ready, true)
+    assert.equal(x.r.reason, 'bot answer: declined major does not hold: title 101', JSON.stringify(rows.map(r => r.action)))
+    const holds = await ba({ first, answer, rounds: 1, verdict: baHolds(() => true) })
+    assert.equal(holds.r.ready, true, JSON.stringify(rows.map(r => r.action)))
   }
 })
 
@@ -8794,7 +8815,7 @@ await check('BA-17 an item of a review body that has no row stops the PR, also w
   assert.equal(one.r.reason, 'bot answer: 1 findings without a row')
   const both = await ba({ first, answer: { codeChanged: false, findings: [baReviewRow(0), baReviewRow(1)] } })
   assert.notEqual(both.r.reason, 'bot answer: 1 findings without a row')
-  const approved = await ba({ first: { ...first, approvedBy: ['coderabbitai[bot]'] }, answer: { codeChanged: false, findings: [baReviewRow(0)] } })
+  const approved = await ba({ first: { ...first, approvedBy: ['coderabbitai[bot]'], reviews: [{ id: BA_REVIEW, state: 'APPROVED' }] }, answer: { codeChanged: false, findings: [baReviewRow(0)] } })
   assert.equal(approved.r.reason, 'bot answer: 1 findings without a row')
   const iii = await ba({ first, answer: { codeChanged: false, findings: [baReviewRow(0), baReviewRow(1)] }, rounds: 1 })
   assert.equal(iii.declined.length, 1)
@@ -8827,6 +8848,19 @@ await check('BA-18 an answer round of minors on a head that has an answer commen
   assert.match(planPrompt, /This PR is a plan PR, so the minor-only rule applies from the first round/)
   assert.ok(planPrompt.includes(line('When every open finding below')))
   assert.doesNotMatch(planPrompt, /minors included/)
+  const FIX_MINORS = /on its first answer round, when your own account has no pipeline-bot-answer comment on the PR, fix what is right, minors included/
+  const code = await ba({ first, answer, pr: { kind: 'code' } })
+  assert.match(code.seen.find(c => c.label === 'botanswer:BA').prompt, FIX_MINORS)
+  const docs = await ba({ first, answer, pr: { kind: 'docs' } })
+  assert.match(docs.seen.find(c => c.label === 'botanswer:BA').prompt, FIX_MINORS)
+  const G = shaT('ba-older')
+  assert.notEqual(G, x.statusHead)
+  const older = { user: { login: 'alfhen' }, body: `<!-- pipeline-bot-answer head=${G} -->\nanswered` }
+  assert.equal(older.user.login, 'alfhen')
+  const minorOnly = line('When every open finding below')
+  assert.ok(minorOnly.includes('pipeline-bot-answer') && minorOnly.includes('your own account') && minorOnly.includes('push nothing'))
+  const olderRun = await ba({ first, answer: { codeChanged: false, findings: [baRow(101, 'declined', { rankText: 'Minor' })] }, pr: { kind: 'code' } })
+  assert.ok(olderRun.seen.find(c => c.label === 'botanswer:BA').prompt.includes(minorOnly))
 })
 
 await check('BA-19 a major declined, fixed, raised again and declined again gets a second verdict, and the PR ends not ready', async () => {
@@ -8836,7 +8870,7 @@ await check('BA-19 a major declined, fixed, raised again and declined again gets
   assert.equal(x.declined.length, 2)
   for (const d of x.declined) assert.ok(baRowsIn(d.prompt).some(r => r.id === 101))
   assert.equal(x.r.ready, false)
-  assert.ok(x.r.reason.startsWith('bot answer: declined major does not hold: ') && x.r.reason.includes('title 101'), x.r.reason)
+  assert.equal(x.r.reason, 'bot answer: declined major does not hold: title 101')
   assert.ok(!('land' in x.r))
   const y = await ba({ first, later: first, answer, rounds: 2, verdict: (p, o, rows) => baHolds(() => o.label.endsWith('#2'))(p, o, rows) })
   assert.equal(y.r.ready, true)
@@ -8850,8 +8884,10 @@ await check('BA-20 on every bot step the answered list gives each major with no 
   assert.equal(a.declined.length, 1)
   assert.ok(baRowsIn(a.declined[0].prompt).some(r => r.id === 101))
   assert.notEqual(a.r.ready, true)
+  assert.equal(a.r.reason, 'bot answer: declined major does not hold: thread 101')
   const missing = await ba({ first: calm, rounds: 1, verdict: () => ({ verdicts: [] }) })
   assert.notEqual(missing.r.ready, true)
+  assert.equal(missing.r.reason, 'bot answer: declined major does not hold: thread 101')
   const holds = await ba({ first: calm, rounds: 1 })
   assert.equal(holds.r.ready, true)
   const b = await ba({ first: { answered: [] }, rounds: 1, verdict: noHold })
@@ -8874,6 +8910,49 @@ await check('BA-21 an answer that pushed a commit and marks a major row fixed ge
   assert.equal(x.declined.length, 1)
   assert.ok(baRowsIn(x.declined[0].prompt).some(r => r.id === 101))
   assert.notEqual(x.r.ready, true)
+  assert.equal(x.r.reason, 'bot answer: declined major does not hold: title 101')
   const y = await ba({ first, answer, rounds: 1 })
   assert.equal(y.r.ready, true)
+})
+
+await check('BA-R3-1 a major item of a review body gets a verdict that holds before ready, also after a push', async () => {
+  const first = { reviewBodies: 1, reviewIds: [777], reviewItems: [{ review: 777, item: 0, rank: 'Major' }] }
+  const answer = { codeChanged: false, findings: [{ source: 'review', id: 777, item: 0, title: 'T1', rankText: 'Major', action: 'declined', reason: 'why' }] }
+  const x = await ba({ first, later: {}, answer, rounds: 2, verdict: baHolds(() => false) })
+  const second = x.seen.find(c => c.label === 'botdeclined:BA#2')
+  assert.ok(second, x.labels.join(' '))
+  assert.ok(baRowsIn(second.prompt).some(r => r.id === 777))
+  assert.notEqual(x.r.ready, true)
+  assert.match(x.r.reason, /^bot answer: declined major does not hold/)
+  const y = await ba({ first, later: {}, answer, rounds: 2, verdict: (p, o, rows) => baHolds(() => o.label.endsWith('#2'))(p, o, rows) })
+  assert.equal(y.r.ready, true)
+})
+
+await check('BA-R3-3 a failed bot check followed by a fix that pushed nothing is never ready without a later passing check', async () => {
+  const first = baThreads({ 101: 'Minor' })
+  const answer = { codeChanged: true, headSha: shaT('ba-answer'), findings: [baRow(101, 'fixed', { rankText: 'Minor' })] }
+  const hook = (p, o) => o.label === 'fix:BA#bots1' ? { changed: false, summary: 'x' } : undefined
+  const a = await ba({ first, answer, rounds: 2, hook, review: () => reviewOf([f('blocker', 'bad')]) })
+  const b = await ba({ first, answer, rounds: 2, hook, test: () => ({ pass: false, headSha: shaT('ba-answer'), checks: [chk('lint', { pass: false })] }) })
+  for (const x of [a, b]) {
+    assert.ok(x.labels.includes('test:BA#bots2') && x.labels.includes('botreview:BA#2'), x.labels.join(' '))
+    assert.notEqual(x.r.ready, true)
+    assert.ok(!('land' in x.r))
+  }
+  const c = await ba({ first, answer, rounds: 2, hook, review: (p, o) => o.label === 'botreview:BA#1' ? reviewOf([f('blocker', 'bad')]) : undefined })
+  assert.equal(c.r.ready, true)
+})
+
+await check('BA-R3-4 the verdict call of a round whose answer pushed judges the pushed head, and a verdict on another head is not ready', async () => {
+  const D = shaT('ba-answer')
+  const first = baThreads({ 101: 'Major' })
+  const answer = { codeChanged: true, headSha: D, findings: [baRow(101, 'fixed')] }
+  const run = verdict => ba({ first, answer, rounds: 1, verdict })
+  const same = await run(baHolds(() => true, D))
+  assert.notEqual(D, same.statusHead)
+  assert.ok(!same.declined[0].prompt.includes(`The head must be ${same.statusHead}`))
+  assert.ok(same.declined[0].prompt.includes(`The head must be ${D}`))
+  assert.equal(same.r.ready, true, JSON.stringify(same.r.reason))
+  const other = await run(baHolds(() => true, same.statusHead))
+  assert.notEqual(other.r.ready, true)
 })

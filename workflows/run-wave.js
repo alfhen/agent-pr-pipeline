@@ -1939,9 +1939,12 @@ const failedInvariants = review => (review.invariants || []).filter(i => !i.hold
 async function checkNewCode(pr, { tag, label, role, what, reviewPrompt, before, afterFix }, history, minors) {
   let prior = []
   let siblings = []
+  // A failed tester or a blocker of the reviewer stays open until a later tester and reviewer pass, also when the fixer changed nothing.
+  let checkOpen = false
   for (let round = 1; round <= BOT_CHECK_ROUNDS; round++) {
-    const plan = before ? await before(round) : { check: true }
-    if (plan.stop) return plan.stop
+    const asked = before ? await before(round) : { check: true }
+    if (asked.stop) return asked.stop
+    const plan = checkOpen ? { ...asked, check: true } : asked
     if (!plan.check && !plan.verdict) return { ok: true, headSha: plan.headSha }
     let test = null
     let review = null
@@ -1970,6 +1973,7 @@ async function checkNewCode(pr, { tag, label, role, what, reviewPrompt, before, 
     const declined = (verdict && verdict.findings) || []
     const blocking = split.blocking.concat(declined)
     minors.push(...split.minors)
+    if (test) checkOpen = !outcome.pass || split.blocking.length > 0
     const row = historyRow(`${tag}${round}`, outcome, blocking, split.conflicts)
     history.push(row)
     // Only a reviewer that checked out the head can have read another one; the land-fix check reads a file.
@@ -2102,12 +2106,14 @@ async function bots(pr, n, headSha, issues, history, minors) {
   let dirty = false
   let fixPushed = false
   let verified = false
+  const carry = new Map()
   const stop = (reason, more = {}) => ({ stop: { ok: false, reason, ...more } })
   // One round: the answer agent for the open findings, the row check, and the list of major findings that need a verdict.
   const prepare = async (round, st, ls) => {
     const open = ls.open.map(withRank)
     let ans = null
     let pushed = false
+    let judged = headSha
     const have = new Map()
     if (open.length > 0 || (st.openThreads || 0) > 0 || (st.reviewBodies || 0) > 0) {
       ans = await call('botAnswer', pr, answerPrompt(pr, n, issues, headSha, open), round === 1 ? `botanswer:${pr.id}` : `botanswer:${pr.id}#${round}`, { schema: ANSWER })
@@ -2116,6 +2122,7 @@ async function bots(pr, n, headSha, issues, history, minors) {
       if (ans.headMoved) return stop(`bot answer: head moved (${ans.newHead || 'an unknown head'} is not the expected ${ans.expectedHead || headSha})`, { headSha: (ans.codeChanged && ans.headSha) || headSha })
       pushed = ans.codeChanged === true
       if (pushed) {
+        if (/^[0-9a-f]{40}$/.test(ans.headSha || '')) judged = ans.headSha
         botChangedState[pr.id] = n
         delete testsOnlyState[pr.id]
       }
@@ -2145,19 +2152,26 @@ async function bots(pr, n, headSha, issues, history, minors) {
       botFindings.push(...logged)
       targets.push({ g: e, logged, title: '', reason: '', action: 'answered earlier' })
     }
+    // A review item of a major whose verdict did not hold stays a target until a verdict holds, because a push moves the head past the review. A thread keeps its reply, so the status line lists it.
+    const keys = new Set(targets.map(t => groupKey(t.g)))
+    for (const [k, t] of carry) if (!keys.has(k)) targets.push(t)
     const check = dirty || pushed
     dirty = false
     const verdict = targets.length === 0 ? null : async () => {
       verified = true
       const rows = targets.map((t, i) => ({ row: i + 1, source: t.g.source, id: t.g.id, ...(t.g.item === undefined ? {} : { item: t.g.item }), action: t.action, title: t.title, reason: t.reason }))
-      const res = await call('botReview', pr, declinedPrompt(pr, n, rows, headSha), `botdeclined:${pr.id}#${round}`, { schema: DECLINED })
+      const res = await call('botReview', pr, declinedPrompt(pr, n, rows, judged), `botdeclined:${pr.id}#${round}`, { schema: DECLINED })
       const given = new Map()
       for (const v of res && Array.isArray(res.verdicts) ? res.verdicts : []) if (v && Number.isInteger(v.row) && v.row >= 1 && v.row <= targets.length) given.set(v.row, (given.get(v.row) || []).concat(v))
       const findings = []
+      // A verdict read on another head judges other code.
+      const sameHead = !!res && res.headSha === judged
       targets.forEach((t, i) => {
         const vs = given.get(i + 1) || []
-        const holds = vs.length > 0 && vs.every(v => v.holds === true)
-        const why = cut300(vs.map(v => v.why).filter(w => typeof w === 'string').join(' | '))
+        const holds = sameHead && vs.length > 0 && vs.every(v => v.holds === true)
+        if (holds) carry.delete(groupKey(t.g))
+        else if (t.g.source === 'review') carry.set(groupKey(t.g), t)
+        const why = cut300(vs.map(v => v.why).filter(w => typeof w === 'string').join(' | ') + (res && !sameHead ? ' The verdict was read on another head than the one to judge.' : ''))
         for (const l of t.logged) l.verdict = { holds, why }
         if (holds) return
         const name = t.title || `${t.g.source} ${t.g.id}${t.g.item === undefined ? '' : ` item ${t.g.item}`}`

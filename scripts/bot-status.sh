@@ -10,7 +10,7 @@
 # answer comment of the head, <!-- pipeline-reviews <id>,<id> -->, is not counted. The four last keys name the findings, for the answer step:
 # threadRanks maps the id of each open bot thread to its rank word, reviewIds lists the reviews that reviewBodies counts, reviewItems lists
 # {review, item, rank} for each item of those review bodies (bot-approval.jq --arg items 1), and answered lists each bot thread with a reply of
-# the user from GET /user and each item of a review that a trusted answer comment lists, as {source, id, item?, rank}. The rank word is the part before
+# the user from GET /user and each item of a review that a trusted answer comment of any head lists, as {source, id, item?, rank}. The rank word is the part before
 # the first middle dot or bar of the first line of the comment that is no empty line and no HTML comment, with HTML tags and every other character than an ASCII
 # letter taken out, cut at 20 characters. Only a login of BOT_LOGINS counts as a bot. Such a comment starts with <!-- pipeline-bot-answer head=<sha> --> and is by the account from GET /user (trusted-comment.jq). A comment with no such line lists no review. Times are not compared. Exits 1 when a GitHub read fails.
 R=$1; pr=$2
@@ -61,6 +61,8 @@ answeredThreads=$(jq -c --arg user "$user" "$rankdef"' . as $in
     | {source: "thread", id, rank: (.body // "" | rankWord)}]' <<<"$input") || fail "cannot list the answered threads"
 pending=$(jq -c '. as $in | [.checks[] | select(.status != "completed" and (.app.slug // "") != "" and ((.app.slug + "[bot]") | IN($in.bots[]))) | .name]' <<<"$input") || fail "cannot list the running bot checks"
 answered=$(jq -c --arg prefix "<!-- pipeline-bot-answer head=$head -->" --arg user "$user" --arg all 1 -f "$here/trusted-comment.jq" <<<"$(jq -c .issueComments <<<"$input")") || fail "cannot read the answer comments"
+# For answered only, a marker of any head counts: a push after the answer moves the head past the reviews it read, and their items must stay on answered.
+answeredAny=$(jq -c --arg prefix "<!-- pipeline-bot-answer head=" --arg user "$user" --arg all 1 -f "$here/trusted-comment.jq" <<<"$(jq -c .issueComments <<<"$input")") || fail "cannot read the answer comments"
 # The no-finding rule and the listing of review ids are in review-request.jq. A review counts unless a trusted answer comment lists its id.
 reviewList=$(jq -L "$here" --arg head "$head" --argjson answered "$answered" 'include "review-request";
   . as $in
@@ -70,10 +72,12 @@ reviewList=$(jq -L "$here" --arg head "$head" --argjson answered "$answered" 'in
     | {id, listed: ((.id | tostring) as $id | $listed | index($id) != null)}]' <<<"$input") || fail "cannot count the review bodies"
 bodies=$(jq '[.[] | select(.listed | not)] | length' <<<"$reviewList") || fail "cannot count the review bodies"
 reviewIds=$(jq -c '[.[] | select(.listed | not) | .id]' <<<"$reviewList") || fail "cannot list the review ids"
-wanted=$(jq -c '[.[].id]' <<<"$reviewList") || fail "cannot list the review ids"
+listedAny=$(jq -L "$here" --argjson answered "$answeredAny" 'include "review-request";
+  . as $in | listedReviewIds($answered) as $listed
+  | [.reviews[] | select((.user.login | IN($in.bots[])) and ((.id | tostring) as $id | $listed | index($id) != null)) | .id]' <<<"$input") || fail "cannot list the answered reviews"
+wanted=$(jq -c --argjson any "$listedAny" '[.[].id] + $any | unique' <<<"$reviewList") || fail "cannot list the review ids"
 items=$(jq -c --arg items 1 --argjson ids "$wanted" -f "$here/bot-approval.jq" <<<"$input") || fail "cannot read the review items"
 reviewItems=$(jq -c --argjson open "$reviewIds" '[.[] | select(.review as $r | $open | index($r))]' <<<"$items") || fail "cannot list the review items"
-listedIds=$(jq -c '[.[] | select(.listed) | .id]' <<<"$reviewList") || fail "cannot list the answered reviews"
-answeredItems=$(jq -c --argjson listed "$listedIds" '[.[] | select(.review as $r | $listed | index($r)) | {source: "review", id: .review, item, rank}]' <<<"$items") || fail "cannot list the answered review items"
+answeredItems=$(jq -c --argjson listed "$listedAny" '[.[] | select(.review as $r | $listed | index($r)) | {source: "review", id: .review, item, rank}]' <<<"$items") || fail "cannot list the answered review items"
 answeredAll=$(jq -n -c --argjson a "$answeredThreads" --argjson b "$answeredItems" '$a + $b') || fail "cannot join the answered lists"
 jq -n -c --arg head "$head" --argjson approved "$approved" --argjson seen "$seen" --argjson finished "$finished" --argjson pending "$pending" --argjson open "$open" --argjson bodies "$bodies" --argjson threadRanks "$threadRanks" --argjson reviewIds "$reviewIds" --argjson reviewItems "$reviewItems" --argjson answeredAll "$answeredAll" '{head: $head, approvedBy: $approved, seenHead: $seen, finishedOnHead: $finished, pending: $pending, openThreads: $open, reviewBodies: $bodies, threadRanks: $threadRanks, reviewIds: $reviewIds, reviewItems: $reviewItems, answered: $answeredAll}'

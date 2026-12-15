@@ -594,6 +594,14 @@ test('BA-14 the status line gives the rank word of a real CodeRabbit comment, an
   assert.equal(statusOfFixture(html).threadRanks[4910341123], 'Minor')
   html.comments[0].body = `${'A'.repeat(30)} · x`
   assert.equal(statusOfFixture(html).threadRanks[4910341123], 'A'.repeat(20))
+  const sep = only(nl(), 4910341123)
+  const rankOf = (body) => { sep.comments[0].body = body; return statusOfFixture(sep).threadRanks[4910341123] }
+  assert.match('**Minor** | _Potential issue_', /\|/)
+  assert.equal(rankOf('**Minor** | _Potential issue_'), 'Minor')
+  assert.match('**Minor** / _Potential issue_', /\//)
+  assert.equal(rankOf('**Minor** / _Potential issue_'), 'MinorPotentialissue')
+  assert.equal(rankOf('_Potential issue_ | **Minor**'), 'Potentialissue')
+  assert.equal(rankOf('_Potential issue_ / **Minor**'), 'PotentialissueMinor')
   const rev = fixtureOf('nl-pr975-6323728603.json')
   const e = statusOfFixture(rev)
   assert.ok(e.reviewIds.includes(6323728603))
@@ -633,4 +641,20 @@ test('BA-20 the answered list counts only replies and answer comments of the own
   const b = statusOfFixture(foreign)
   assert.deepEqual(b.answered, [])
   assert.ok(b.reviewIds.includes(6323728603))
+})
+
+test('BA-R3-1 the items of a review stay on answered after the head moved past the review, and not for another account', () => {
+  const moved = (login) => {
+    const fx = fixtureOf('nl-pr975-6323728603.json')
+    const old = fx.head
+    fx.head = 'f'.repeat(40)
+    assert.ok(fx.reviews.some((r) => r.id === 6323728603 && r.commit_id === old))
+    fx.issueComments.push({ id: 5, user: { login }, body: `<!-- pipeline-bot-answer head=${old} -->\n<!-- pipeline-reviews 6323728603 -->\nNote, not filed: x y` })
+    return fx
+  }
+  const a = statusOfFixture(moved('alfhen'))
+  assert.deepEqual(a.answered.map((x) => [x.source, x.id, x.item]), [['review', 6323728603, 0], ['review', 6323728603, 1]])
+  assert.deepEqual(a.reviewIds, [])
+  const b = statusOfFixture(moved('someone-else'))
+  assert.deepEqual(b.answered, [])
 })
