@@ -90,9 +90,9 @@ test('docs name release 2 as 0.13.0 and do not promise stage 2 or the runner del
   const needs = readFileSync(new URL('../README.md', import.meta.url), 'utf8').split('\n').find((l) => l.startsWith('- A review bot on the repo'))
   assert.match(needs, /whose changed files cannot be read, or whose changed-file list holds 3000 files or more, does not clear the gate this way/)
   const targets = [
-    ['../docs/routine.md', (l) => l.startsWith('Cloud routines replace the local routine'), /until release 2 \(0\.12\.0\) deletes the local runner code\./],
-    ['../skills/pr-pipeline/SKILL.md', (l) => l.startsWith('- `routine/`:'), /release 2 \(0\.12\.0\) deletes it\./],
-    ['../docs/cloud-routines.md', (l) => /deletes the local runner code/.test(l), /Release 2 \(0\.12\.0\) deletes the local runner code\./],
+    ['../docs/routine.md', (l) => l.startsWith('Cloud routines replace the local routine'), /until release 2 \(0\.13\.0\) deletes the local runner code\./],
+    ['../skills/pr-pipeline/SKILL.md', (l) => l.startsWith('- `routine/`:'), /release 2 \(0\.13\.0\) deletes it\./],
+    ['../docs/cloud-routines.md', (l) => /deletes the local runner code/.test(l), /Release 2 \(0\.13\.0\) deletes the local runner code\./],
   ]
   for (const [f, pick, want] of targets) {
     const found = readFileSync(new URL(f, import.meta.url), 'utf8').split('\n').filter(pick)
