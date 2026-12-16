@@ -1,6 +1,6 @@
 // Runs workflow/pr-pipeline.js against a fake agent() that returns schema-shaped answers.
 // Usage: node test/sim-pipeline.mjs (exits non-zero on the first failed check).
-import { readFileSync, readdirSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, chmodSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -38,7 +38,7 @@ const rowsOf = (prompt, action = 'declined') => [...prompt.matchAll(/^- (thread|
 const withReviewHeads = agent => {
   const testHeads = {}
   return async (p, o) => {
-    let out = await agent(p, o)
+    let out = await agent(p, { ...o, partAgent: agent })
     if (/^botanswer/.test(o.label) && out && typeof out === 'object' && !('findings' in out)) out = { ...out, findings: rowsOf(p) }
     const id = o.label.split(':')[1].split('#')[0]
     if (/^(test|verify):/.test(o.label) && out && out.headSha) testHeads[id] = out.headSha
@@ -125,9 +125,17 @@ const ciAnswer = { names: ['ci'], down: new Set() }
 const lastHead = {}
 const checkedHead = {}
 // A bot answer reports a head of its own, which the tester replaces; the end read must not follow it.
-const endHead = id => (lastHead[id] === shaT('answer-' + id) ? checkedHead[id] : lastHead[id]) || ''
+// GitHub always gives the full head, so a short head that a fake tester reported is read back as a full one.
+const endHead = id => {
+  const h = (lastHead[id] === shaT('answer-' + id) ? checkedHead[id] : lastHead[id]) || ''
+  return h && h.length < 40 ? h.padEnd(40, h.at(-1)) : h
+}
 // Cleanup calls are kept apart so the step-by-step checks below see only the pipeline's own steps.
 let cleanupCalls = []
+// The calls of the scripts that one batch call holds, as the fake runs each in the form of a call of its own: the batch itself is in calls
+// (or in startCalls for the batch of the wave start), and these are only what answers it.
+let partCalls = []
+let startCalls = []
 let timeline = []
 // The version check is kept apart like cleanup, so step lists see only the pipeline's own calls.
 let versionCalls = []
@@ -142,22 +150,31 @@ let numberById = false
 const agentDiesOnce = new Set()
 const numberOf = id => { const i = PRS.findIndex(p => p.id === id); return i >= 0 ? 500 + i : 600 + [...id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 300, 0) }
 const agentRaw = async (prompt, o) => {
-  const entry = { label: o.label, model: o.model, effort: o.effort, agentType: o.agentType, isolation: o.isolation, prompt }
+  const entry = { label: o.label, model: o.model, effort: o.effort, agentType: o.agentType, isolation: o.isolation, prompt, ...(o.part ? { part: true } : {}) }
   timeline.push(o.label)
   if (agentDiesOnce.delete(o.label)) throw new Error('agent died')
   if (o.label === 'io:wave#version') versionCalls.push(entry)
   else if (o.label.startsWith('roles:wave') || o.label === 'io:wave#roles') roleCalls.push(entry)
   else if (/#cleanup/.test(o.label)) cleanupCalls.push(entry)
+  else if (o.part) partCalls.push(entry)
   else calls.push(entry)
   const id = o.label.split(':')[1].split('#')[0]
   if (o.label === 'io:wave#version') return versionAnswer
   if (o.label === 'io:wave#roles') return roleIoAnswer
+  // The first release answer of a wave with a goals check comes with the preflight answer; a probe call then asks for the second one.
+  const roleAnswers = () => roleProbes || [src.match(/^const VERSION = '([^']+)'$/m)[1]]
   if (o.label.startsWith('roles:wave')) {
-    const answers = roleProbes || [src.match(/^const VERSION = '([^']+)'$/m)[1]]
-    const a = answers[Math.min(roleCalls.filter(c => c.label.startsWith('roles:wave')).length - 1, answers.length - 1)]
+    const answers = roleAnswers()
+    const taken = calls.some(c => c.label === 'preflight:goals') ? 1 : 0
+    const a = answers[Math.min(roleCalls.filter(c => c.label.startsWith('roles:wave')).length - 1 + taken, answers.length - 1)]
     return a === null ? null : { version: a }
   }
-  if (o.label.startsWith('preflight')) return preflight
+  if (o.label.startsWith('preflight')) {
+    if (!preflight || 'release' in preflight) return preflight
+    const a = roleAnswers()[0]
+    // Not a spread: a case may give a preflight with a getter that records when the workflow reads it.
+    return a === null || a === undefined ? preflight : Object.create(preflight, { release: { value: a, enumerable: true } })
+  }
   if (/#cleanup/.test(o.label)) return cleanupAnswer(o.label, prompt)
   if (o.label.startsWith('triage')) return TRIAGES[id]
   if (o.label.startsWith('evals')) return evalsFake(o, prompt, id)
@@ -282,7 +299,40 @@ const NO_CODE_LINE = 'land-commits: no code added by the land fix'
 const CODE_LINE = 'land-commits: code added by the land fix'
 const ioWrap = (label, out) => out && label.startsWith('io:') && typeof out.exitCode === 'number' && !out.raw
   ? { exitCode: out.exitCode, output: `pipeline-io: begin\n${out.output}${out.output ? '\n' : ''}pipeline-io: exit ${out.exitCode}` } : out
+// A batch of the workflow is answered by the fakes of its scripts, each asked in the form of a call of its own under the label the
+// script had before the batches, through the hooks of the run (o.partAgent), and joined under the markers of the real io.sh.
+const BATCH_LABEL = /^io:[^#]*#(start|end|answerstart|answerend|landstart)$/
+const BATCH_PART = {
+  'cleanup.sh': () => 'cleanupinit', 'plugin-version.sh': () => 'version', 'wait-ci.sh': () => 'endci',
+  'bot-status.sh': kind => kind === 'end' || kind === 'answerend' ? 'endstatus' : 'landhead',
+  'gate-files.sh': (kind, args) => /--ci-checks/.test(args) ? 'cichecks' : kind === 'end' || kind === 'answerend' ? 'answerbranch1' : 'answerbranch0',
+}
+const batchStepsOf = prompt => {
+  const command = /Command: `([^`]*)`/.exec(prompt)[1]
+  const tmp = /^(PIPELINE_IO_TMP=\S+) bash (\S+)\/scripts\/io\.sh --batch (.*)$/.exec(command)
+  return { head: `${tmp[1]} bash ${tmp[2]}/scripts/io.sh`, steps: tmp[3].split(" ';;' ").map(t => { const i = t.indexOf(' '); return i < 0 ? { script: t, args: '' } : { script: t.slice(0, i), args: t.slice(i + 1) } }) }
+}
+const batchAnswer = async (prompt, o) => {
+  const kind = BATCH_LABEL.exec(o.label)[1]
+  const who = o.label.split('#')[0]
+  const { head, steps } = batchStepsOf(prompt)
+  if (kind === 'start') startCalls.push({ label: o.label, model: o.model, effort: o.effort, agentType: o.agentType, prompt })
+  else calls.push({ label: o.label, model: o.model, effort: o.effort, agentType: o.agentType, isolation: o.isolation, prompt })
+  timeline.push(o.label)
+  if (agentDiesOnce.delete(o.label)) throw new Error('agent died')
+  const run = o.partAgent || agent
+  const parts = []
+  for (const [i, st] of steps.entries()) {
+    const label = `${st.script === 'cleanup.sh' || st.script === 'plugin-version.sh' ? 'io:wave' : who}#${BATCH_PART[st.script](kind, st.args)}`
+    const got = await run(`Command: \`${head} ${st.script} ${st.args}\`\n`, { ...o, label, part: true })
+    if (got == null) return null
+    const m = /^pipeline-io: begin\n([\s\S]*?)\n?pipeline-io: exit (\d+)$/.exec(String(got.output))
+    parts.push(m ? `pipeline-io: begin ${i + 1}/${steps.length}\n${m[1]}${m[1] ? '\n' : ''}pipeline-io: exit ${i + 1}/${steps.length} ${m[2]}` : `pipeline-io: begin ${i + 1}/${steps.length}\n${got.output}`)
+  }
+  return { output: parts.join('\n') }
+}
 const agent = async (prompt, o) => {
+  if (BATCH_LABEL.test(o.label) && /io\.sh --batch /.test(prompt)) return batchAnswer(prompt, o)
   const out = ioWrap(o.label, await agentRaw(prompt, o))
   if (out && out.headSha) lastHead[o.label.split(':')[1].split('#')[0]] = out.headSha
   if (out && out.headSha && !o.label.startsWith('botanswer')) checkedHead[o.label.split(':')[1].split('#')[0]] = out.headSha
@@ -336,7 +386,7 @@ const simulate = async (args, pre = GOOD, hosted = false) => {
   cleanupCalls = []
   versionCalls = []
   roleCalls = []
-  timeline = []
+  timeline = []; partCalls = []; startCalls = []
   logs = []
   preflight = pre
   hostCalls = []
@@ -419,7 +469,7 @@ const K_LIST = [
 ]
 const kRun = async (prs, { cfg = [], verify } = {}) => {
   for (const k of cfg) land[k[0]].add(k[1])
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   try {
     const out = await run({ ...base, prs }, async (p, o) => {
@@ -437,7 +487,7 @@ const kDrop = (id, only) => (res, o) => only.test(o.label) ? { ...res, evals: re
 // K07: a bot code change stays on the result at every exit after the bot answer.
 const k7Run = async (prs, { cfg = [], verify, bad = true } = {}) => {
   for (const k of cfg) land[k[0]].add(k[1])
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   try {
     const out = await run({ ...base, prs }, async (p, o) => {
@@ -469,7 +519,7 @@ await check('K07-6: a land-fix run keeps codeChangedByBots when the bot check fa
   assert.equal(b.LA.codeChangedByBots, true)
 })
 await check('K07-9: a throw after a bot code change keeps codeChangedByBots on the run failed result', async () => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   const hook = (p, o) => { if (o.label === 'io:C2#endci') throw new Error('ci read crashed') }
   let opened
@@ -482,7 +532,7 @@ await check('K07-9: a throw after a bot code change keeps codeChangedByBots on t
   assert.equal(x.prNumber, opened)
 })
 await check('K07-11: with evals off and no list, a throw after a bot code change keeps codeChangedByBots and the PR number', async () => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   let opened
   const prs = PRS.filter(p => p.id === 'C2').map(({ evals, ...p }) => p)
@@ -496,7 +546,7 @@ await check('K07-11: with evals off and no list, a throw after a bot code change
   assert.equal(x.evals, undefined)
 })
 await check('K07-10: a throw in the bot answer check keeps codeChangedByBots on the run failed result', async () => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   const out = await run({ ...base, prs: kBotPr() }, async (p, o) => { if (/^botreview:C2/.test(o.label)) throw new Error('review crashed'); return agent(p, o) }, thunks => Promise.all(thunks.map(t => t())), log)
   const x = out.prs.find(r => r.id === 'C2')
@@ -603,7 +653,7 @@ await check('planRounds in the args overrides the default', async () => {
 })
 await check('land fix runs the land fixer, then waits for and answers the bots on the new head', () => {
   assert.equal(r.L1.ready, true)
-  assert.deepEqual(mainCalls.filter(c => c.label.includes(':L1')).map(c => c.label), ['io:L1#landhead', 'landfix:L1', 'io:L1#landhead1', 'io:L1#landbase1', 'io:L1#landcommits1', 'botwait:L1', 'io:L1#botstatus', 'botanswer:L1', 'test:L1#bots1', 'botreview:L1#1', 'io:L1#endstatus', 'io:L1#endci'])
+  assert.deepEqual(mainCalls.filter(c => c.label.includes(':L1')).map(c => c.label), ['io:L1#landhead', 'landfix:L1', 'io:L1#landhead1', 'io:L1#landbase1', 'io:L1#landcommits1', 'botwait:L1', 'io:L1#botstatus', 'botanswer:L1', 'test:L1#bots1', 'botreview:L1#1', 'io:L1#end'])
   assert.equal(r.L1.land, '7:abcdef4c312d626f747331000000000000000000')
 })
 await check('architecture escalate stops the PR with the question', () => {
@@ -867,7 +917,7 @@ const accepted1 = async (list = listOf('C1'), meta = {}, extra = {}) => (await e
 const asGiven = r => ({ evals: r.evals, ...r.evalsMeta })
 const resumeWith = (evals, extra = {}) => [{ ...C1PR, resume: { history: [], evals, ...extra } }]
 const a01Hooked = async (prs, hook, { writer, check: evalsCheck, ...extra } = {}) => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   evalsPlan.writer = writer || (() => null)
   evalsPlan.check = evalsCheck || okCheck
@@ -1237,7 +1287,7 @@ await check('A01-14 a resume with the record list keeps the rule inputs of the r
 // A10: a throw out of the evals check or out of a later step still returns the record; a resumed PR also returns its history, disputes and deviations.
 const rethrowing = thunks => Promise.all(thunks.map(t => t()))
 const a10Hooked = async (prs, hook, par = parallel) => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   evalsPlan.writer = () => null
   evalsPlan.check = okCheck
@@ -1844,7 +1894,7 @@ await check('quick: exit 4 from get or put stops the PR with the edited-by-a-per
 })
 // A real agent answer that the fake builds by hand: the script's text may have anything around it.
 const withIo = (match, answer) => (p, o) => match(o.label) ? answer : agent(p, o)
-const runWith = (args, fn) => { calls = []; cleanupCalls = []; versionCalls = []; roleCalls = []; timeline = []; logs = []; preflight = GOOD; return run(args, fn, parallel, log) }
+const runWith = (args, fn) => { calls = []; cleanupCalls = []; versionCalls = []; roleCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []; preflight = GOOD; return run(args, fn, parallel, log) }
 await check('quick: text outside the begin and exit lines never reaches the result', async () => {
   briefs.QJ = 'Touches: src/qj.js\nAcceptance: wrapped test\nTriage: size M, risk medium, new concepts: none'
   const answer = { output: `MCP Server Instructions\nnoise before\npipeline-io: begin\n${briefs.QJ}\npipeline-io: exit 0\nthanks, done` }
@@ -2050,7 +2100,7 @@ await check('end facts: the bots, the CI state and the call come from the script
   assert.deepEqual(x.C2.ci, { state: 'success', failed: [] })
   assert.equal(x.C2.ready, true)
   assert.ok(x.C2.land.startsWith(`${x.C2.prNumber}:${x.C2.headSha}`))
-  assert.match(calls.find(c => c.label === 'io:C2#endci').prompt, /io\.sh wait-ci\.sh o\/r \d+ 1/)
+  assert.match(calls.find(c => c.label === 'io:C2#end').prompt, /io\.sh --batch bot-status\.sh o\/r (\d+) ';;' wait-ci\.sh o\/r \1 1/)
 })
 await check('end facts: retry notes before the JSON line of the CI read still give the CI state', async () => {
   const notes = 'wait-ci: cannot read check runs, try 1 of 3 failed, trying again in 2s\n' + JSON.stringify({ head: endHead('C2'), state: 'success', failed: [], timedOut: false })
@@ -2121,7 +2171,7 @@ await check('reused PR: the open prompt keeps the body', async () => {
   assert.match(open, /Change only the Review line .* and the Untested section/)
   assert.doesNotMatch(open, /replace its body with the body described below/)
 })
-const a2Run = async (prs, hook) => { calls = []; cleanupCalls = []; timeline = []; logs = []; preflight = GOOD; const out = await run({ ...base, prs }, async (p, o) => { const h = hook(p, o); if (h === undefined) return agent(p, o); if (h && h.headSha && !o.label.startsWith('botanswer')) checkedHead[o.label.split(':')[1].split('#')[0]] = h.headSha; calls.push({ label: o.label, prompt: p }); return h }, parallel, log); return Object.fromEntries(out.prs.map(x => [x.id, x])) }
+const a2Run = async (prs, hook) => { calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []; preflight = GOOD; const out = await run({ ...base, prs }, async (p, o) => { const h = hook(p, o); if (h === undefined) return agent(p, o); if (h && h.headSha && !o.label.startsWith('botanswer')) checkedHead[o.label.split(':')[1].split('#')[0]] = h.headSha; calls.push({ label: o.label, prompt: p }); return h }, parallel, log); return Object.fromEntries(out.prs.map(x => [x.id, x])) }
 const a2Pwc = (p, o) => o.label === 'verify:C1#1' ? (lastHead.C1 = 'abcdef4331000000000000000000000000000000', { pass: true, headSha: 'abcdef4331000000000000000000000000000000', checks: [{ name: 'lint', pass: true }], evals: K_LIST.map(e => ({ id: e.id, result: 'pass', evidence: 'ok', breakCheck: 'passes-without-change' })) }) : undefined
 const a2C1 = () => only('C1').map(p => ({ ...p, evals: K_LIST }))
 const a2Bots = async (read, hook) => {
@@ -2699,7 +2749,8 @@ await check('a normal failure answer is not retried', async () => {
 })
 const cleanupOf = (cs, id, kind) => cs.filter(c => c.label === `io:${id}#cleanup${kind}`)
 await check('cleanup: init runs before the first agent', () => {
-  assert.equal(mainTimeline[0], 'io:wave#cleanupinit')
+  assert.equal(mainTimeline[0], 'io:wave#start')
+  assert.match(startCalls[0].prompt, /io\.sh --batch cleanup\.sh init '\/x' ';;' plugin-version\.sh /)
   assert.match(mainCleanup[0].prompt, /cleanup\.sh init '\/x'/)
   assert.equal(mainCleanup.filter(c => c.label.endsWith('cleanupinit')).length, 1)
 })
@@ -2777,7 +2828,7 @@ await check('cleanup: an init that fails or gets no answer means no clones call 
   }
 })
 await check('cleanup: a PR whose run throws is still cleaned up', async () => {
-  calls = []; cleanupCalls = []; timeline = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []
   preflight = GOOD
   const out = await run({ ...base, prs: only('C1', 'C2') }, async (p, o) => { if (o.label === 'open:C1') throw new Error('boom'); return agent(p, o) }, parallel, log)
   assert.match(out.prs[0].reason, /^run failed: .*boom/)
@@ -2786,7 +2837,7 @@ await check('cleanup: a PR whose run throws is still cleaned up', async () => {
 })
 await check('cleanup: a path with a quote is passed as one shell word', async () => {
   const quoting = async (p, o) => { const out = await agent(p, o); return o.label === 'implement:C1' ? { ...out, worktree: "/wt/it's" } : out }
-  calls = []; cleanupCalls = []; timeline = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []
   preflight = GOOD
   await run({ ...base, prs: only('C1') }, quoting, parallel, log)
   assert.ok(cleanupOf(cleanupCalls, 'C1', 'worktrees')[0].prompt.includes("'/wt/it'\\''s'"))
@@ -2794,7 +2845,7 @@ await check('cleanup: a path with a quote is passed as one shell word', async ()
 
 // Findings: one severity source, duplicates, sweep, invariants and round caps.
 const hookedOut = async (prs, hook, extra = {}) => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   return run({ ...base, ...extra, prs }, async (p, o) => { const h = hook(p, o); if (h === undefined) return agent(p, o); if (h && h.headSha && !o.label.startsWith('botanswer')) checkedHead[o.label.split(':')[1].split('#')[0]] = h.headSha; calls.push({ label: o.label, model: o.model, isolation: o.isolation, prompt: p }); return h }, parallel, log)
 }
@@ -4430,7 +4481,7 @@ const a1Pass = (p, o) => {
   if (o.label === 'minorrevert:C1') return { reverted: true, headSha: 'abcdef7265766572740000000000000000000000', summary: 'reverted' }
 }
 await check('A1-2 the runPR catch never throws again, for an Error or a value that is not an Error', async () => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   const out = await run({ ...base, prs: only('C1', 'C2') }, async (p, o) => {
     if (o.label === 'open:C1') throw new Error('boom')
@@ -5488,9 +5539,13 @@ await check('every land value carries a 40-character sha, and a short tested sha
   const y = await hooked(only1('C2'), short(FULL))
   assert.ok(y.C2.land, JSON.stringify(y.C2).slice(0, 500))
   assert.match(y.C2.land, /^\d+:e{40}:/)
-  const z = await hooked(only1('C2'), short('f'.repeat(40)))
+  // The end read refuses a head that is not a full sha, so no short head reaches the land value.
+  const shortEnd = (p, o) => o.label === 'io:C2#endstatus' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'eeeeeee', approvedBy: [] }) })
+    : o.label === 'io:C2#endci' ? ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: 'eeeeeee', state: 'success', failed: [] }) }) : short(FULL)(p, o)
+  const z = await hooked(only1('C2'), shortEnd)
   assert.equal(z.C2.ready, false)
-  assert.match(z.C2.reason, /is short/)
+  assert.match(z.C2.reason, /head not a sha$/)
+  assert.ok(!z.C2.land)
 })
 await check('end facts: a short head from the bot-answer tester is reported as the full head GitHub holds', async () => {
   const FULL = 'e'.repeat(40)
@@ -6237,7 +6292,8 @@ const rolesRun = async ({ probes = null, io = DEFAULT_IO, args = {}, ids = ['C1'
   roleIoAnswer = io
   try { return await simulate({ ...base, pluginRoot: ROOT_V, prs: only(...ids), ...args }, pre) } finally { roleProbes = null; roleIoAnswer = DEFAULT_IO }
 }
-const roleLabels = () => roleCalls.map(c => c.label)
+// The first release answer of a wave with a goals check is the preflight's, so it stands for the first probe in the lists of these cases.
+const roleLabels = () => [...(calls.some(c => c.label === 'preflight:goals') ? ['roles:wave'] : []), ...roleCalls.map(c => c.label)]
 const roleLogs = () => logs.filter(l => /role/i.test(l))
 const roleRan = x => calls.some(c => c.label === 'implement:C1') && !Object.values(x).some(p => p.refused)
 const roleRuns = x => calls.some(c => c.label === 'implement:C1') && x.C1 && x.C1.ready && !x.C1.refused
@@ -6248,10 +6304,11 @@ const onlyRoleWarning = (re = /^WARN role check could not run: /) => {
 }
 const refusedRole = (x, ids) => ids.every(id => x[id]) && Object.values(x).every(p => p.refused && !p.ready && p.reason.startsWith('role files differ:'))
 await check('C11-2 the probe is one goals-preflight call at the start of every wave, with a prompt that holds no version and no folder', async () => {
-  for (const ids of [['C1'], ['L1']]) {
-    await rolesRun({ ids })
+  // A wave with a goals check asks the probe only for the second answer, when the preflight's release differs.
+  for (const [ids, probes, label] of [[['C1'], roleSame06, 'roles:wave#2'], [['L1'], null, 'roles:wave']]) {
+    await rolesRun({ ids, probes })
     const first = roleCalls[0]
-    assert.equal(roleCalls[0].label, 'roles:wave')
+    assert.equal(roleCalls[0].label, label)
     assert.equal(first.agentType, 'agent-pr-pipeline:goals-preflight')
     assert.equal(`${first.model}/${first.effort}`, 'haiku/low')
     for (const bad of [WAVE_V, '/plug', '/cache', '/x']) assert.ok(!first.prompt.includes(bad), bad)
@@ -6270,10 +6327,10 @@ await check('C11-3 the version of the workflow from the probe runs the wave with
 await check('C11-4 another version twice runs one io call with the folder of the loaded version and the folder of the workflow version', async () => {
   await rolesRun({ probes: roleSame06 })
   assert.deepEqual(roleLabels(), ['roles:wave', 'roles:wave#2', 'io:wave#roles'])
-  assert.equal(roleCalls[2].agentType, 'agent-pr-pipeline:pipeline-io')
-  assert.ok(roleCalls[2].prompt.includes(`bash ${ROOT_V}/scripts/io.sh role-files.sh '/cache/apl/0.9.6' '${ROOT_V}'`))
+  assert.equal(roleCalls[1].agentType, 'agent-pr-pipeline:pipeline-io')
+  assert.ok(roleCalls[1].prompt.includes(`bash ${ROOT_V}/scripts/io.sh role-files.sh '/cache/apl/0.9.6' '${ROOT_V}'`))
   await rolesRun({ probes: roleSame06, args: { pluginRoot: '/cache/apl/dev' } })
-  assert.ok(roleCalls[2].prompt.includes(`role-files.sh '/cache/apl/0.9.6' '${ROOT_V}'`))
+  assert.ok(roleCalls[1].prompt.includes(`role-files.sh '/cache/apl/0.9.6' '${ROOT_V}'`))
 })
 await check('C11-5 every other pair of answers gives one warning, no io call and a wave that runs', async () => {
   for (const probes of [['0.9.6', '0.9.5'], ['no line', '0.9.6'], ['0.9.6', 'no line'], ['I think 0.9.6', 'I think 0.9.6'], [null]]) {
@@ -6332,7 +6389,7 @@ await check('C11-10 no pluginRoot and a changed agentPrefix log one line, run no
   const { pluginRoot, ...noRoot } = base
   for (const args of [noRoot, { ...base, agentPrefix: '' }, { ...base, agentPrefix: 'x:' }]) {
     const x = await simulate({ ...args, prs: only('C1') })
-    assert.deepEqual(roleLabels(), [])
+    assert.deepEqual(roleCalls.map(c => c.label), [])
     assert.deepEqual(lastResult.warnings, [])
     assert.equal(roleLogs().length, 1)
     assert.ok(roleRan(x))
@@ -6347,7 +6404,7 @@ await check('C11-11 a probe version reaches a command only when it matches the v
     onlyRoleWarning()
   }
   await rolesRun({ probes: ['0.9.6-rc.1', '0.9.6-rc.1'] })
-  const prompt = roleCalls[2].prompt
+  const prompt = roleCalls[1].prompt
   assert.ok(prompt.includes(`role-files.sh '/cache/apl/0.9.6-rc.1' '${ROOT_V}'`))
   assert.match(prompt.split('role-files.sh ')[1].split('`')[0], /^'[^']*' '[^']*'$/)
 })
@@ -6356,13 +6413,13 @@ await check('C11-14 the result counts each probe call under goals-preflight and 
   const a = lastResult.agentCounts
   await rolesRun({ probes: roleSame06 })
   const b = lastResult.agentCounts
-  assert.equal(a['goals-preflight'], 2)
-  assert.equal(b['goals-preflight'], 3)
+  assert.equal(a['goals-preflight'], 1)
+  assert.equal(b['goals-preflight'], 2)
   assert.equal(b['pipeline-io'], a['pipeline-io'] + 1)
-  assert.equal(mainResult.agentCounts['goals-preflight'], 2)
+  assert.equal(mainResult.agentCounts['goals-preflight'], 1)
 })
 await check('PN-1 the probe prompt shows the no-line answer as two quoted words and says version holds only them', async () => {
-  await rolesRun()
+  await rolesRun({ probes: roleSame06 })
   const p = roleCalls[0].prompt
   assert.ok(p.includes('"no line"'))
   assert.ok(p.split('. ').some(t => /version/i.test(t) && /only/i.test(t) && /two words/i.test(t)))
@@ -6401,7 +6458,7 @@ await check('PN-5 a version is read as before, and a pair that differs or is no 
   for (const probes of [['0.9.6.', '0.9.6'], roleSame06]) {
     await rolesRun({ probes })
     assert.deepEqual(roleLabels(), ['roles:wave', 'roles:wave#2', 'io:wave#roles'])
-    assert.ok(roleCalls[2].prompt.includes(`role-files.sh '/cache/apl/0.9.6' '${ROOT_V}'`))
+    assert.ok(roleCalls[1].prompt.includes(`role-files.sh '/cache/apl/0.9.6' '${ROOT_V}'`))
   }
   await rolesRun()
   assert.deepEqual(roleLabels(), ['roles:wave'])
@@ -7084,7 +7141,7 @@ await check('F652-3 a kept dispute with no push still stops with no progress', a
 const rlRules = { history: [], designRules: ['Refuse a path with dots'] }
 const RL_RULES = /Rules a person set after the last stop[^]*\n- Refuse a path with dots\n/
 const rlRun = async (prs, hook, par = parallel) => {
-  calls = []; cleanupCalls = []; timeline = []; logs = []
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
   preflight = GOOD
   return run({ ...base, prs }, async (p, o) => {
     const h = hook(p, o)
@@ -7424,9 +7481,8 @@ const rwHook = ({ start = RW_H, first = [1, 0], end = [0, 0], codeChanged = true
     const tip = branches ? branches[b] : (o.label.endsWith('0') ? start : endHead)
     return ioWrap(o.label, tip ? { exitCode: 0, output: `HEAD ${tip}` } : { exitCode: 1, output: 'no such branch' })
   }
-  if (o.label === 'io:AN#landhead2') return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: endHead, approvedBy: [] }) })
-  if (o.label === 'io:AN#landhead') return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: start, approvedBy: [] }) })
-  if (o.label === 'io:AN#botstatus') return rwStatus(o.label, start, first[0], first[1])
+  // The status that the start batch reads is the one that the answer step uses, so one fixture answers both labels.
+  if (o.label === 'io:AN#landhead' || o.label === 'io:AN#botstatus') return rwStatus(o.label, start, first[0], first[1])
   if (o.label === 'io:AN#botstatus1r') return rwStatus(o.label, endHead, end[0], end[1])
   if (o.label === 'io:AN#endstatus') return rwStatus(o.label, endHead, end[0], end[1])
   if (o.label === 'io:AN#endci') return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: endHead, state: 'success', failed: [], timedOut: false }) })
@@ -7460,7 +7516,9 @@ await check('RW-9 an answer item runs only the bots step, with at most the one b
 await check('RW-10 an answer item takes the earlier list as a land fix does and reads the CI checks first', async () => {
   const a = await rwRun(rwItem({ evals: rwList }), {})
   const l = rwLabels()
-  assert.ok(l.indexOf('io:AN#cichecks') >= 0 && l.indexOf('io:AN#cichecks') < l.indexOf('io:AN#botstatus'))
+  // The CI check names are read in the start batch of the answer run, before the answer agent.
+  assert.ok(l.indexOf('io:AN#answerstart') >= 0 && l.indexOf('io:AN#answerstart') < l.indexOf('botanswer:AN'))
+  assert.match(calls.find(c => c.label === 'io:AN#answerstart').prompt, /--batch gate-files\.sh o\/r --ci-checks ';;' bot-status\.sh /)
   const v = calls.find(c => c.label === 'verify:AN#bots1')
   assert.ok(v.prompt.includes('Eval AN-1') && v.prompt.includes('Eval AN-2'))
   assert.ok(!l.includes('test:AN#bots1'))
@@ -7587,7 +7645,7 @@ await check('RW-23 an answer run is bound to the head branch of its PR', async (
     const hk = rwHook({ answerHead: X, branches, hook: (p, o) => { if (o.label === 'botanswer:AN') branches[branch] = X } })
     // Bot-status reads of #8 report the head of b-AN, the real head branch.
     const wrap = (p, o) => {
-      if (o.label === 'io:AN#landhead2') return ioWrap(o.label, { exitCode: 0, output: JSON.stringify({ head: branches['b-AN'], approvedBy: [] }) })
+      if (o.label === 'io:AN#endstatus') return rwStatus(o.label, branches['b-AN'], 0, 0)
       return hk(p, o)
     }
     return (await hookedOut([rwItem({ branch })], wrap, { botWaitMinutes: 0 })).prs[0]
@@ -7665,7 +7723,7 @@ await check('RS-7 a code item with no scout argument starts the same agents in t
   evalsPlan.writer = (o, p, id) => withMeta(listOf(id))
   try {
     const out = await hookedOut(only('C1', 'C2'), rsHook, { evals: true, pluginRoot: RS_P })
-    assert.deepEqual(rsC1(), ['evals:C1', 'evalsarch:C1#1', 'implement:C1', 'io:C1#cichecks', 'io:C1#changed1', 'verify:C1#1', 'review:C1#1', 'arch:C1#1', 'docs:C1', 'open:C1', 'io:C1#overlap', 'botwait:C1', 'io:C1#botstatus', 'io:C1#endstatus', 'io:C1#endci', 'io:C1#gate', 'safety:C1#land'])
+    assert.deepEqual(rsC1(), ['evals:C1', 'evalsarch:C1#1', 'implement:C1', 'io:C1#cichecks', 'io:C1#changed1', 'verify:C1#1', 'review:C1#1', 'arch:C1#1', 'docs:C1', 'open:C1', 'io:C1#overlap', 'botwait:C1', 'io:C1#botstatus', 'io:C1#end', 'io:C1#gate', 'safety:C1#land'])
     assert.ok(out.prs.every(x => x.ready === true))
   } finally { evalsPlan.writer = () => null }
 })
@@ -7823,7 +7881,7 @@ await check('a ready PR with green CI and one approval has landState CI green an
   assert.equal(x.approvedBy.length, 1)
   assert.equal(x.ready, true)
   assert.equal(x.landState, 'CI green and bot cleared')
-  assert.deepEqual(calls.map(c => c.label).filter(l => l.startsWith('io:C1#end')), ['io:C1#endstatus', 'io:C1#endci'])
+  assert.deepEqual(calls.map(c => c.label).filter(l => l.startsWith('io:C1#end') && l !== 'io:C1#endstatus' && l !== 'io:C1#endci'), ['io:C1#end'])
 })
 await check('a ready PR with no CI runs has landState no CI runs', async () => {
   const x = await rsRun({ state: 'noRuns', approvedBy: ['gitar-bot'] })
@@ -8088,9 +8146,9 @@ const hostedPair = async (args, setUp = () => {}) => {
   numberById = true
   try {
     setUp()
-    const plain = { prs: await simulate(args), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline], logs: [...logs] }
+    const plain = { prs: await simulate(args), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls, ...startCalls], timeline: [...timeline], logs: [...logs] }
     setUp()
-    const hosted = { prs: await simulate(args, GOOD, true), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls], timeline: [...timeline], host: [...hostCalls], logs: [...logs] }
+    const hosted = { prs: await simulate(args, GOOD, true), result: lastResult, calls: [...calls, ...cleanupCalls, ...versionCalls, ...roleCalls, ...startCalls], timeline: [...timeline], host: [...hostCalls], logs: [...logs] }
     return { plain, hosted }
   } finally { numberById = false }
 }
@@ -8115,12 +8173,12 @@ await check('a host with agentPrPipelineScript() runs every script step itself, 
   const { 'pipeline-io': _, ...rest } = plain.result.agentCounts
   assert.deepEqual(hosted.result.agentCounts, rest)
   assert.deepEqual([...hosted.timeline].sort(), [...plain.timeline].sort())
-  const plainIo = plain.calls.filter(c => c.agentType === 'agent-pr-pipeline:pipeline-io')
+  const plainIo = plain.calls.filter(c => c.agentType === 'agent-pr-pipeline:pipeline-io' && !c.part)
   assert.deepEqual(hosted.host.map(h => h.label).sort(), plainIo.map(c => c.label).sort())
   for (const h of hosted.host) {
     const twin = plainIo.find(c => c.label === h.label)
     assert.equal(h.command, commandOf(twin.prompt), h.label)
-    assert.match(h.command, /^PIPELINE_IO_TMP=\S+ bash \/plug\/scripts\/io\.sh [a-z-]+\.sh /, h.label)
+    assert.match(h.command, /^PIPELINE_IO_TMP=\S+ bash \/plug\/scripts\/io\.sh (--batch )?[a-z-]+\.sh /, h.label)
     assert.equal(typeof h.phase, 'string', h.label)
   }
 })
@@ -8169,7 +8227,7 @@ await check('a script step that throws or returns nothing once is logged and tri
 const lcRun = async (prs, { cfg = [], io = {}, verify, test, body, baseAnswers } = {}) => {
   for (const k of cfg) land[k[0]].add(k[1])
   for (const [id, list] of Object.entries(baseAnswers || {})) { landBaseAnswers[id] = list; landBaseReads[id] = 0 }
-  calls = []; cleanupCalls = []; timeline = []; logs = []; preflight = GOOD
+  calls = []; cleanupCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []; preflight = GOOD
   try {
     const out = await run({ ...base, prs }, async (p, o) => {
       const res = await agent(p, o)
@@ -9138,4 +9196,572 @@ await check('BA-R4-2 a head that no tester and reviewer saw gets both before the
     assert.equal(b4.r.ready, true)
     assert.equal(b4.r.land.split(':')[1], b4.statusHead)
   }
+})
+
+// IO: batched script steps. The calls of the scripts that one batch holds are in partCalls; the batch calls are in calls (startCalls for the wave start).
+const ioRun = async (prs, hook, extra = {}) => {
+  calls = []; cleanupCalls = []; versionCalls = []; roleCalls = []; timeline = []; partCalls = []; startCalls = []; logs = []
+  preflight = GOOD
+  const out = await run({ ...base, ...extra, prs }, async (p, o) => {
+    const h = await hook(p, o)
+    if (h === undefined) return agent(p, o)
+    const entry = { label: o.label, model: o.model, effort: o.effort, agentType: o.agentType, prompt: p, ...(o.part ? { part: true } : {}) }
+    if (o.part) partCalls.push(entry)
+    else if (/^io:wave#start$/.test(o.label)) startCalls.push(entry)
+    else calls.push(entry)
+    return h
+  }, parallel, log)
+  lastResult = out
+  return Object.fromEntries(out.prs.map(r => [r.id, r]))
+}
+const ioLabels = () => calls.map(c => c.label).filter(l => l.startsWith('io:'))
+const commandIn = prompt => /^Command: `(.*)`$/m.exec(prompt)[1]
+// The text of a batch answer that the fake scripts give, to be changed by a case.
+const batchText = async (agentFn, p, o) => (await agentFn(p, o)).output
+const sha40 = c => c.repeat(40)
+
+await check('IO-3 a missing, repeated or foreign marker fails every script of the batch, also a script whose own markers are right', async () => {
+  const end = (mutate, extra = {}) => ioRun(only1('C1'), async (p, o) => o.label === 'io:C1#end' ? { output: mutate(await batchText(agent, p, o)) } : undefined, extra)
+  const ok = await end(t => t)
+  assert.equal(ok.C1.ready, true)
+  const marked = t => { assert.match(t, /pipeline-io: begin 2\/2\n[\s\S]*\npipeline-io: exit 2\/2 0$/); return t }
+  const cases = {
+    'no begin line': t => marked(t).replace('pipeline-io: begin 2/2\n', ''),
+    'no exit line': t => marked(t).replace(/\npipeline-io: exit 2\/2 0$/, ''),
+    'the begin line twice': t => marked(t).replace('pipeline-io: begin 2/2\n', 'pipeline-io: begin 2/2\npipeline-io: begin 2/2\n'),
+    'the exit line twice': t => `${marked(t)}\npipeline-io: exit 2/2 0`,
+    'a count of 3 in a batch of 2': t => marked(t).replace('begin 2/2', 'begin 2/3').replace('exit 2/2', 'exit 2/3'),
+  }
+  for (const [name, mutate] of Object.entries(cases)) {
+    const x = await end(mutate)
+    assert.equal(x.C1.ready, false, name)
+    assert.match(x.C1.reason, /^final facts: cannot read the head and the bots:/, name)
+  }
+  const start = (mutate) => ioRun(only1('C1'), async (p, o) => o.label === 'io:wave#start' ? { output: mutate(await batchText(agent, p, o)) } : undefined)
+  const whole = await ioRun(only1('C1'), async (p, o) => o.label === 'io:wave#start' ? { output: await batchText(agent, p, o) } : undefined)
+  assert.ok(whole.C1.ready)
+  await start(t => { assert.match(t, /pipeline-io: exit 2\/2 0$/); return t.replace(/\npipeline-io: exit 2\/2 0$/, '') })
+  assert.ok(logs.some(l => l.startsWith('clones cleanup is off for this run:')), JSON.stringify(logs))
+  await start(t => { assert.match(t, /pipeline-io: exit 1\/2 0\n/); return t.replace(/pipeline-io: exit 1\/2 0\n/, '') })
+  assert.ok(logs.some(l => l.startsWith('version check could not run: exit -1')), JSON.stringify(logs))
+})
+
+// The real scripts/io.sh with stub scripts in a temp folder: the answers are made by the real limits and markers.
+const stubDir = (scripts, files = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'io-sim-'))
+  copyFileSync(new URL('../scripts/io.sh', import.meta.url), join(dir, 'io.sh'))
+  for (const [name, body] of Object.entries(scripts)) writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`)
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
+  return dir
+}
+// A stub that prints the next of its answers on each call: [{ out, code }].
+const seqStub = (dir, name, answers) => {
+  answers.forEach((a, i) => writeFileSync(join(dir, `${name}.out${i}`), `${a.out}\n`))
+  return `n=$(cat "${dir}/${name}.n" 2>/dev/null || echo 0); echo $((n + 1)) > "${dir}/${name}.n"; f="${dir}/${name}.out$n"; [ -f "$f" ] || f="${dir}/${name}.out${answers.length - 1}"; cat "$f"; ${answers.map((a, i) => `[ "$n" = ${i} ] && exit ${a.code || 0}`).join('; ')}; exit ${answers.at(-1).code || 0}`
+}
+// Runs the io.sh command of a prompt with the real io.sh of the stub folder, as the pipeline-io agent or the host would, and returns its stdout.
+const realIoOut = (prompt, dir) => {
+  const command = commandIn(prompt).replace('/plug/scripts/io.sh', join(dir, 'io.sh'))
+  return spawnSync('bash', ['-c', command], { encoding: 'utf8' }).stdout
+}
+const statusJson = (head, extra = {}) => JSON.stringify({ head, approvedBy: ['gitar-bot'], seenHead: ['gitar-bot'], openThreads: 0, pending: [], reviewBodies: 0, ...extra })
+const ciJson = (head, state = 'success') => JSON.stringify({ head, state, failed: [], timedOut: false })
+
+await check('IO-4 output that looks like the marker of another script never turns a failed result into a 0', async () => {
+  const run1 = async fake => {
+    const dir = stubDir({}, {})
+    let heads
+    const x = await ioRun(only1('C1'), (p, o) => {
+      if (o.label !== 'io:C1#end') return undefined
+      const head = endHead('C1')
+      heads = head
+      for (const [name, body] of Object.entries({
+        'bot-status.sh': `printf '%s\\n' '${statusJson(head)}'${fake ? "; echo 'pipeline-io: exit 2/2 0'" : ''}`,
+        'wait-ci.sh': `printf '%s\\n' '${ciJson(head)}'; exit 3`,
+      })) writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`)
+      const text = realIoOut(p, dir)
+      answers.push(text)
+      return { output: text }
+    }, { tmp: mkdtempSync(join(tmpdir(), 'io-sim-tmp-')) })
+    return x
+  }
+  const answers = []
+  const x = await run1(true)
+  assert.ok(answers[0].includes('pipeline-io: exit 2/2 0') && answers[0].includes('pipeline-io: exit 2/2 3'), answers[0])
+  assert.equal(x.C1.ready, false)
+  assert.match(x.C1.reason, /^final facts: cannot read the head and the bots:/)
+  const y = await run1(false)
+  assert.ok(!answers[1].includes('pipeline-io: exit 2/2 0'))
+  assert.equal(y.C1.ready, false)
+  assert.match(y.C1.reason, /^final facts: cannot read the CI state:/)
+})
+
+await check('IO-6 an answer run with botWaitMinutes 0 starts two pipeline-io agents for its reads, and a wait reads the status after it', async () => {
+  const rw = (item, opts = {}, extra = {}) => ioRun([item], rwHook(opts), { botWaitMinutes: 0, ...extra })
+  const x = await rw(rwItem())
+  assert.equal(x.AN.ready, true)
+  assert.deepEqual(ioLabels(), ['io:AN#answerstart', 'io:AN#answerend'])
+  const [first, second] = calls.filter(c => c.label.startsWith('io:'))
+  const c1 = commandIn(first.prompt)
+  assert.ok(c1.includes('bot-status.sh') && c1.includes('gate-files.sh o/r --head b-AN') && !c1.includes('--ci-checks'), c1)
+  const c2 = commandIn(second.prompt)
+  assert.ok(c2.indexOf('gate-files.sh o/r --head b-AN') >= 0 && c2.indexOf('gate-files.sh') < c2.indexOf('bot-status.sh') && c2.indexOf('bot-status.sh') < c2.indexOf('wait-ci.sh'), c2)
+  assert.deepEqual(calls.filter(c => c.label.startsWith('io:')).map(c => c.agentType), ['agent-pr-pipeline:pipeline-io', 'agent-pr-pipeline:pipeline-io'])
+  // With an eval list the CI check names come with the first batch, and no other call reads them.
+  const y = await rw(rwItem({ evals: rwList }))
+  assert.equal(y.AN.ready, true)
+  // The read of the changed files belongs to the break check of a PR with an eval list; it is no read of the CI check names.
+  assert.deepEqual(ioLabels(), ['io:AN#answerstart', 'io:AN#changedbots1', 'io:AN#answerend'])
+  assert.match(commandIn(calls.find(c => c.label === 'io:AN#answerstart').prompt), /gate-files\.sh o\/r --ci-checks/)
+  assert.ok(![...calls, ...partCalls].some(c => c.label === 'io:AN#cichecks' && !c.part))
+  // With a wait the status of the batch is not used: it is read after the wait.
+  const hook = (p, o) => o.label === 'io:AN#landhead' ? rwStatus(o.label, RW_H, 0, 0) : o.label === 'io:AN#botstatus' ? rwStatus(o.label, RW_H, 1, 0) : rwHook({ first: [1, 0] })(p, o)
+  await ioRun([rwItem()], hook, { botWaitMinutes: 5 })
+  const labels = calls.map(c => c.label)
+  assert.ok(labels.includes('botwait:AN') && labels.indexOf('io:AN#botstatus') > labels.indexOf('botwait:AN'), labels.join(' '))
+  assert.ok(partCalls.some(c => c.label === 'io:AN#landhead') && labels.includes('io:AN#answerstart'))
+  assert.equal(JSON.parse(rwStatus('io:AN#landhead', RW_H, 0, 0).output.split('\n')[1]).openThreads, 0)
+  assert.equal(JSON.parse(rwStatus('io:AN#botstatus', RW_H, 1, 0).output.split('\n')[1]).openThreads, 1)
+  assert.ok(labels.includes('botanswer:AN'))
+  assert.match(calls.find(c => c.label === 'botanswer:AN').prompt, /- thread 101: /)
+})
+
+await check('IO-7 a wave starts one goals-preflight agent when it returns the release line of the workflow, and its prompt names no release', async () => {
+  let seen = null
+  const x = await ioRun(only1('C1'), (p, o) => { if (o.label === 'preflight:goals') seen = { p, o } })
+  assert.equal(x.C1.ready, true)
+  assert.equal(lastResult.agentCounts['goals-preflight'], 1)
+  assert.deepEqual([...calls, ...roleCalls].map(c => c.label).filter(l => /^(preflight|roles:wave)/.test(l)), ['preflight:goals'])
+  assert.deepEqual(lastResult.warnings, [])
+  assert.ok(calls.some(c => c.label === 'implement:C1'))
+  assert.match(seen.p, /release/i)
+  assert.match(seen.p, /your own instructions/)
+  assert.doesNotMatch(seen.p, /\d+\.\d+\.\d+/)
+  assert.ok(!seen.p.includes(WAVE_V))
+  assert.equal(seen.o.schema.properties.release.type, 'string')
+})
+
+await check('IO-8 a release line that differs starts the second probe, and only a script answer refuses the wave', async () => {
+  assert.notEqual('0.9.6', WAVE_V)
+  const x = await rolesRun({ probes: roleSame06, io: { exitCode: 0, output: 'ROLES DIFFER implementer.md' } })
+  assert.equal(lastResult.agentCounts['goals-preflight'], 2)
+  assert.deepEqual(roleLabels(), ['roles:wave', 'roles:wave#2', 'io:wave#roles'])
+  assert.ok(refusedRole(x, ['C1']))
+  const y = await rolesRun({ probes: roleSame06, io: { exitCode: 0, output: 'ROLES SAME' } })
+  assert.ok(roleRuns(y))
+  await rolesRun({ probes: ['0.9.6', '0.9.5'] })
+  assert.ok(!roleLabels().includes('io:wave#roles'))
+  onlyRoleWarning()
+  assert.ok(roleRuns(await rolesRun({ probes: ['0.9.6', '0.9.5'] })))
+  const z = await rolesRun({ probes: [null, '0.9.6'] })
+  assert.ok(!roleLabels().includes('io:wave#roles'))
+  onlyRoleWarning()
+  assert.ok(roleRuns(z))
+  await rolesRun({ ids: ['L1'] })
+  assert.equal(lastResult.agentCounts['goals-preflight'], 1)
+  assert.deepEqual(roleCalls.map(c => c.label), ['roles:wave'])
+  assert.ok(!calls.some(c => c.label === 'preflight:goals'))
+})
+
+await check('IO-9 the head checks at the end of a run stay', async () => {
+  const B = sha40('b')
+  // 1: a normal run, the CI head is not the status head.
+  const same = await ioRun(only1('C1'), (p, o) => o.label === 'io:C1#endstatus' ? ioWrap(o.label, { exitCode: 0, output: statusJson(endHead('C1')) }) : o.label === 'io:C1#endci' ? ioWrap(o.label, { exitCode: 0, output: ciJson(endHead('C1')) }) : undefined)
+  assert.equal(same.C1.ready, true)
+  const moved = await ioRun(only1('C1'), (p, o) => o.label === 'io:C1#endstatus' ? ioWrap(o.label, { exitCode: 0, output: statusJson(endHead('C1')) }) : o.label === 'io:C1#endci' ? ioWrap(o.label, { exitCode: 0, output: ciJson(B) }) : undefined)
+  assert.equal(moved.C1.reason, `final facts: head moved while reading (${B} is not ${endHead('C1')})`)
+  // 2: the end of an answer run.
+  const rwEnd = (ciHead) => ioRun([rwItem()], rwHook({ hook: (p, o) => o.label === 'io:AN#endci' ? ioWrap(o.label, { exitCode: 0, output: ciJson(ciHead) }) : undefined }), { botWaitMinutes: 0 })
+  const ans = await rwEnd(RW_H2)
+  assert.equal(ans.AN.ready, true)
+  const ansMoved = await rwEnd(B)
+  assert.equal(ansMoved.AN.reason, `final facts: head moved while reading (${B} is not ${RW_H2})`)
+  // 3: the status line is over its share and is read again alone, with another head than the CI read of the batch.
+  const big = (again, ciHead) => async (p, o) => {
+    if (o.label === 'io:C1#end') return { output: `pipeline-io: begin 1/2\npipeline-io: large output, 15000 bytes, saved at /x/io-large.abc123\npipeline-io: exit 1/2 0\npipeline-io: begin 2/2\n${ciJson(ciHead)}\npipeline-io: exit 2/2 0` }
+    if (o.label === 'io:C1#endstatus') return ioWrap(o.label, { exitCode: 0, output: statusJson(again) })
+    return undefined
+  }
+  const E = endHead('C1')
+  const readAgain = await ioRun(only1('C1'), big(E, E))
+  assert.equal(readAgain.C1.ready, true)
+  assert.ok(calls.some(c => c.label === 'io:C1#end') && partCalls.some(c => c.label === 'io:C1#endstatus') || calls.some(c => c.label === 'io:C1#endstatus'))
+  const readMoved = await ioRun(only1('C1'), big(B, E))
+  assert.equal(readMoved.C1.reason, `final facts: head moved while reading (${E} is not ${B})`)
+  // 4: the end of an answer run where only the branch head differs.
+  const tip = (h) => ioRun([rwItem()], rwHook({ hook: (p, o) => o.label === 'io:AN#answerbranch1' ? ioWrap(o.label, { exitCode: 0, output: `HEAD ${h}` }) : undefined }), { botWaitMinutes: 0 })
+  assert.equal((await tip(RW_H2)).AN.ready, true)
+  const wrong = await tip(B)
+  assert.equal(wrong.AN.reason, `answer run: the branch b-AN is at ${B}, not at the head ${RW_H2} of PR #8`)
+})
+
+await check('IO-9b the end of an answer run, status read again alone with another head, stops with head moved while reading', async () => {
+  const B = sha40('b')
+  assert.notEqual(B, RW_H2)
+  const run = again => ioRun([rwItem()], rwHook({ hook: (p, o) => {
+    if (o.label === 'io:AN#answerend') return { output: `pipeline-io: begin 1/3\nHEAD ${RW_H2}\npipeline-io: exit 1/3 0\npipeline-io: begin 2/3\npipeline-io: large output, 15000 bytes, saved at /x/io-large.abc123\npipeline-io: exit 2/3 0\npipeline-io: begin 3/3\n${ciJson(RW_H2)}\npipeline-io: exit 3/3 0` }
+    if (o.label === 'io:AN#endstatus') return ioWrap(o.label, { exitCode: 0, output: statusJson(again) })
+    return undefined
+  } }), { botWaitMinutes: 0 })
+  const moved = await run(B)
+  assert.equal(moved.AN.ready, false)
+  assert.ok(moved.AN.reason.includes('head moved while reading'), moved.AN.reason)
+  const same = await run(RW_H2)
+  assert.equal(same.AN.ready, true, same.AN.reason)
+})
+
+await check('IO-10 a land fix with an eval list and code from the fixer reads in fewer agents, and each exit code comes from its own marker', async () => {
+  const LA_LIST = { evals: [ev('LA-1', 'behaviour'), ev('LA-2', 'error path')], noErrorPath: '' }
+  const item = () => [{ ...LANDS[0], id: 'LA', branch: 'b-LA', evals: LA_LIST }]
+  const verifyCi = (p, o) => o.label === 'verify:LA#land1' ? { pass: true, headSha: ABC, checks: [chk('lint')], evals: [{ id: 'LA-1', result: 'pass', evidence: 'ok', breakCheck: 'fails-without-change' }, { id: 'LA-2', result: 'ci', ciCheck: 'ci' }] } : undefined
+  land.landOutput.add('LA')
+  try {
+    const x = await ioRun(item(), (p, o) => verifyCi(p, o))
+    assert.equal(x.LA.ready, true, x.LA.reason)
+    const labels = ioLabels()
+    assert.deepEqual(labels, ['io:LA#landstart', 'io:LA#landhead1', 'io:LA#landbase1', 'io:LA#landcommits1', 'io:LA#changedland1', 'io:LA#botstatus', 'io:LA#end'])
+    assert.equal(labels[0], 'io:LA#landstart')
+    assert.equal(labels.at(-1), 'io:LA#end')
+    const all = calls.map(c => c.label)
+    const startCmd = commandIn(calls.find(c => c.label === 'io:LA#landstart').prompt)
+    assert.ok(startCmd.includes('gate-files.sh o/r --ci-checks') && startCmd.includes('bot-status.sh o/r 8'), startCmd)
+    assert.ok(all.indexOf('io:LA#landstart') < all.indexOf('landfix:LA'))
+    const endCmd = commandIn(calls.find(c => c.label === 'io:LA#end').prompt)
+    assert.ok(endCmd.includes('bot-status.sh') && endCmd.includes('wait-ci.sh'), endCmd)
+    assert.deepEqual((x.LA.untested || []).filter(u => /covered by CI check/.test(u)), ['LA-2 (covered by CI check ci)'])
+    // Case 2: only the CI check read of the start batch exits 3.
+    const ciDown = await ioRun(item(), (p, o) => o.label === 'io:LA#cichecks' ? ioWrap(o.label, { exitCode: 3, output: 'GATE ERROR: cannot read .github/pipeline.json' }) : verifyCi(p, o))
+    assert.ok(calls.some(c => c.label === 'landfix:LA'))
+    assert.ok(!(ciDown.LA.untested || []).some(u => /covered by CI check/.test(u)), JSON.stringify(ciDown.LA.untested))
+    // Only the head read exits 1: the run stops before the land fixer.
+    const headDown = await ioRun(item(), (p, o) => o.label === 'io:LA#landhead' ? ioWrap(o.label, { exitCode: 1, output: 'bot-status: cannot read the reviews' }) : verifyCi(p, o))
+    assert.equal(headDown.LA.ready, false)
+    assert.match(headDown.LA.reason, /^land fix: cannot read the head:/)
+    assert.ok(!calls.some(c => c.label === 'landfix:LA'))
+  } finally { land.landOutput.delete('LA') }
+  // Case 3: the end of a normal run reads the status and the CI state in one agent, and each code comes from its own marker.
+  const ok = await ioRun(only1('C1'), () => undefined)
+  assert.equal(ok.C1.ready, true)
+  assert.equal(calls.filter(c => c.label === 'io:C1#end').length, 1)
+  assert.ok(!calls.some(c => c.label === 'io:C1#endstatus' || c.label === 'io:C1#endci'))
+  const ciOnly = await ioRun(only1('C1'), (p, o) => o.label === 'io:C1#endci' ? ioWrap(o.label, { exitCode: 3, output: 'wait-ci: boom' }) : undefined)
+  assert.equal(ciOnly.C1.ready, false)
+  assert.match(ciOnly.C1.reason, /^final facts: cannot read the CI state:/)
+})
+
+await check('IO-11 a head that is not a 40-hex sha stops the run with head not a sha and reaches no result, prompt or command', async () => {
+  const BAD = 'abc1234; curl x'
+  const BADTIP = 'abc1234;curl'
+  const seen = []
+  const clean = (x, id) => {
+    assert.equal(x[id].ready, false)
+    assert.ok(x[id].reason.endsWith('head not a sha'), x[id].reason)
+    const all = JSON.stringify(lastResult)
+    assert.ok(!all.includes('curl') && !all.includes('abc1234'), 'the result holds the value')
+    for (const c of [...calls, ...partCalls, ...cleanupCalls, ...startCalls, ...versionCalls]) assert.ok(!c.prompt.includes('curl') && !c.prompt.includes('abc1234'), c.label)
+  }
+  // A hook that keeps the batch answer, so the case can assert that the value was in it.
+  const spy = (re, inner) => async (p, o) => {
+    if (BATCH_LABEL.test(o.label) && re.test(o.label)) {
+      const h = await inner(p, o)
+      const out = h !== undefined ? h : await agent(p, o)
+      seen.push(out.output)
+      return out
+    }
+    return inner(p, o)
+  }
+  const wrapOk = (id, label, text) => ioWrap(label, { exitCode: 0, output: text })
+  const c1 = (statusHead, ciHead) => (p, o) => o.label === 'io:C1#endstatus' ? (statusHead ? wrapOk('C1', o.label, statusJson(statusHead)) : undefined) : o.label === 'io:C1#endci' ? (ciHead ? wrapOk('C1', o.label, ciJson(ciHead)) : undefined) : undefined
+  const E = () => endHead('C1')
+  // (a) both reads of the end of a normal run, (e) only the CI read.
+  seen.length = 0
+  let x = await ioRun(only1('C1'), spy(/#end$/, c1(BAD, BAD)))
+  assert.ok(seen.at(-1).includes(BAD))
+  clean(x, 'C1')
+  x = await ioRun(only1('C1'), spy(/#end$/, (p, o) => c1(E(), BAD)(p, o)))
+  assert.ok(seen.at(-1).includes(BAD))
+  clean(x, 'C1')
+  x = await ioRun(only1('C1'), (p, o) => c1(E(), E())(p, o))
+  assert.equal(x.C1.ready, true)
+  // (b) the status of the answer start, (c) the branch head of the answer start.
+  const rwWith = (label, text) => (p, o) => o.label === label ? ioWrap(o.label, { exitCode: 0, output: typeof text === 'function' ? text() : text }) : rwHook()(p, o)
+  const rw = hook => ioRun([rwItem()], hook, { botWaitMinutes: 0 })
+  seen.length = 0
+  x = await rw(spy(/#answerstart$/, rwWith('io:AN#landhead', () => statusJson(BAD, { openThreads: 1, ...listsFor(1, 0) }))))
+  assert.ok(seen.at(-1).includes(BAD))
+  clean(x, 'AN')
+  assert.ok(!calls.some(c => c.label === 'botanswer:AN'))
+  x = await rw(spy(/#answerstart$/, rwWith('io:AN#answerbranch0', `HEAD ${BADTIP}`)))
+  assert.ok(seen.at(-1).includes(BADTIP))
+  clean(x, 'AN')
+  assert.ok(!calls.some(c => c.label === 'botanswer:AN'))
+  x = await rw(rwHook())
+  assert.ok(calls.some(c => c.label === 'botanswer:AN'))
+  // (d) the start of a land fix.
+  land.landOutput.add('LA')
+  try {
+    seen.length = 0
+    x = await ioRun([{ ...LANDS[0], id: 'LA', branch: 'b-LA', evals: { evals: [ev('LA-1', 'behaviour'), ev('LA-2', 'error path')], noErrorPath: '' } }], spy(/#landstart$/, (p, o) => o.label === 'io:LA#landhead' ? wrapOk('LA', o.label, statusJson(BAD)) : undefined))
+    assert.ok(seen.at(-1).includes(BAD))
+    clean(x, 'LA')
+    assert.ok(!calls.some(c => c.label === 'landfix:LA'))
+    x = await ioRun([{ ...LANDS[0], id: 'LA', branch: 'b-LA' }], () => undefined)
+    assert.ok(calls.some(c => c.label === 'landfix:LA'))
+  } finally { land.landOutput.delete('LA') }
+  // (f) the branch head and (g) the status of the end of an answer run.
+  seen.length = 0
+  x = await rw(spy(/#answerend$/, rwWith('io:AN#answerbranch1', `HEAD ${BADTIP}`)))
+  assert.ok(seen.at(-1).includes(BADTIP))
+  clean(x, 'AN')
+  x = await rw(spy(/#answerend$/, rwWith('io:AN#endstatus', statusJson(BAD))))
+  assert.ok(seen.at(-1).includes(BAD))
+  clean(x, 'AN')
+  assert.equal((await rw(rwHook())).AN.ready, true)
+  // (h), (i): the second read of the status, alone in its call, with the answers of the real io.sh.
+  const bigLine = (head, extra) => JSON.stringify({ head, approvedBy: ['gitar-bot'], seenHead: ['gitar-bot'], openThreads: 0, pending: [], reviewBodies: 0, ...extra, filler: 'x'.repeat(15000) })
+  const realRun = async (secondHead, which) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'io-sim-tmp-'))
+    const dir = mkdtempSync(join(tmpdir(), 'io-sim-'))
+    copyFileSync(new URL('../scripts/io.sh', import.meta.url), join(dir, 'io.sh'))
+    const answers = []
+    const hook = (p, o) => {
+      const real = which === 'end' ? /^io:C1#(end|endstatus)$/.test(o.label) : /^io:AN#(answerstart|landhead)$/.test(o.label)
+      if (!real) return which === 'end' ? undefined : rwHook()(p, o)
+      const head = which === 'end' ? E() : RW_H
+      if (!existsSync(join(dir, 'bot-status.sh'))) {
+        const extra = which === 'end' ? {} : { openThreads: 1, ...listsFor(1, 0) }
+        writeFileSync(join(dir, 'bot-status.sh'), `#!/bin/bash\n${seqStub(dir, 'bot-status.sh', [{ out: bigLine(head, extra) }, { out: bigLine(secondHead, extra) }])}\n`)
+        writeFileSync(join(dir, 'wait-ci.sh'), `#!/bin/bash\nprintf '%s\\n' '${ciJson(head)}'\n`)
+        writeFileSync(join(dir, 'gate-files.sh'), `#!/bin/bash\nprintf 'HEAD %s\\n' '${head}'\n`)
+      }
+      const text = realIoOut(p, dir)
+      answers.push({ label: o.label, text })
+      return { output: text }
+    }
+    const out = which === 'end' ? await ioRun(only1('C1'), hook, { tmp }) : await ioRun([rwItem()], hook, { tmp, botWaitMinutes: 0 })
+    return { out, answers }
+  }
+  for (const which of ['end', 'start']) {
+    const id = which === 'end' ? 'C1' : 'AN'
+    const bad = await realRun(BAD, which)
+    assert.match(bad.answers[0].text, /pipeline-io: begin 1\/\d\npipeline-io: large output, \d+ bytes, saved at \S+\npipeline-io: exit 1\/\d 0/ , which)
+    assert.ok(bad.answers[1].text.includes(BAD), which)
+    clean(bad.out, id)
+    if (which === 'start') assert.ok(!calls.some(c => c.label === 'botanswer:AN'))
+    const good = await realRun(which === 'end' ? E() : RW_H, which)
+    if (which === 'end') assert.equal(good.out.C1.ready, true, good.out.C1.reason)
+    else assert.ok(calls.some(c => c.label === 'botanswer:AN'))
+  }
+})
+
+// Answer runs whose start batch and single re-reads are answered by the real io.sh with stub scripts.
+// statusOuts: what bot-status.sh prints on its first, second ... call. ci: the line gate-files.sh --ci-checks prints.
+const realAnswerRun = async ({ statusOuts, ci, tip = RW_H, item = {}, extra = {}, hookFor, tmp = mkdtempSync(join(tmpdir(), 'io-sim-tmp-')) }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'io-sim-'))
+  copyFileSync(new URL('../scripts/io.sh', import.meta.url), join(dir, 'io.sh'))
+  writeFileSync(join(dir, 'bot-status.sh'), `#!/bin/bash\n${seqStub(dir, 'bot-status.sh', statusOuts.map(out => ({ out })))}\n`)
+  writeFileSync(join(dir, 'gate-files.sh'), `#!/bin/bash\ncase "$*" in *--ci-checks*) printf '%s\\n' '${ci || 'CICHECKS ["ci"]'}';; *) printf 'HEAD %s\\n' '${tip}';; esac\n`)
+  const answers = []
+  const realLabel = /^io:AN#(answerstart|landhead|cichecks)$/
+  const hook = (p, o) => {
+    if (realLabel.test(o.label)) { const text = realIoOut(p, dir); answers.push({ label: o.label, text }); return { output: text } }
+    return (hookFor && hookFor(p, o)) ?? rwHook()(p, o)
+  }
+  const out = await ioRun([rwItem(item)], hook, { botWaitMinutes: 0, tmp, ...extra })
+  return { out, answers, dir, tmp }
+}
+const isShaTest = h => /^[0-9a-f]{40}$/.test(h)
+const statusLine = (n, head = RW_H) => JSON.stringify({ head, approvedBy: ['gitar-bot'], seenHead: ['gitar-bot'], openThreads: n, pending: [], reviewBodies: 0, ...listsFor(n, 0) })
+const noLargePrompt = () => { for (const c of [...calls, ...partCalls, ...startCalls]) assert.doesNotMatch(c.prompt, /pipeline-io: large output, \d+ bytes, saved at/, c.label) }
+
+await check('IO-13 a batch never fails a read that a single call makes: an output over its share is read again alone and used in full', async () => {
+  const line = statusLine(1100)
+  assert.ok(line.length > 12500 && line.length < 25000, String(line.length))
+  const same = `${line}`
+  // 1: the status line of the answer start is over its share.
+  const one = await realAnswerRun({ statusOuts: [same, same] })
+  assert.match(one.answers[0].text, /pipeline-io: begin 1\/2\npipeline-io: large output, \d+ bytes, saved at \S+\npipeline-io: exit 1\/2 0\n/)
+  assert.deepEqual(ioLabels(), ['io:AN#answerstart', 'io:AN#landhead', 'io:AN#answerend'])
+  assert.ok(!/--batch/.test(calls.find(c => c.label === 'io:AN#landhead').prompt) && /bot-status\.sh o\/r 8/.test(commandIn(calls.find(c => c.label === 'io:AN#landhead').prompt)))
+  const ans = calls.find(c => c.label === 'botanswer:AN').prompt
+  assert.equal(rowsOf(ans).length, 1100)
+  assert.ok(ans.includes('- thread 101: ') && ans.includes('- thread 1200: '))
+  noLargePrompt()
+  // 2: a CI check list over its share, read again alone; an eval result ci that names its last check is accepted.
+  const names = Array.from({ length: 330 }, (_, i) => `check-${String(i).padStart(4, '0')}-${'n'.repeat(10)}`)
+  const ciLine = `CICHECKS ${JSON.stringify(names)}`
+  assert.ok(ciLine.length > 6250 && ciLine.length < 25000, String(ciLine.length))
+  const verifyLast = (p, o) => o.label === 'verify:AN#bots1' ? { pass: true, headSha: RW_H2, checks: [chk('lint')], evals: [{ id: 'AN-1', result: 'pass', evidence: 'ok', breakCheck: 'fails-without-change' }, { id: 'AN-2', result: 'ci', ciCheck: names.at(-1) }] } : undefined
+  const two = await realAnswerRun({ statusOuts: [statusLine(1)], ci: ciLine, item: { evals: rwList }, hookFor: verifyLast })
+  assert.match(two.answers[0].text, /pipeline-io: begin 1\/3\npipeline-io: large output, \d+ bytes, saved at/)
+  assert.ok(ioLabels().includes('io:AN#cichecks'))
+  assert.ok(!/--batch/.test(calls.find(c => c.label === 'io:AN#cichecks').prompt))
+  assert.deepEqual(two.out.AN.untested.filter(u => /covered by CI check/.test(u)), [`AN-2 (covered by CI check ${names.at(-1)})`])
+  // The share of a script that is not bot-status.sh is 4166 bytes in a batch of four: a list of 5000 bytes goes to a file.
+  {
+    const tmp4 = mkdtempSync(join(tmpdir(), 'io-sim-tmp-'))
+    const dir4 = mkdtempSync(join(tmpdir(), 'io-sim-'))
+    copyFileSync(new URL('../scripts/io.sh', import.meta.url), join(dir4, 'io.sh'))
+    const stub4 = (n, body) => { writeFileSync(join(dir4, n), `#!/bin/bash\n${body}\n`); chmodSync(join(dir4, n), 0o755) }
+    stub4('bot-status.sh', 'echo status')
+    stub4('ci-list.sh', `printf '%s' "$(head -c 5000 /dev/zero | tr '\\0' c)"`)
+    stub4('one.sh', 'echo one')
+    stub4('two.sh', 'echo two')
+    const r4 = spawnSync('bash', [join(dir4, 'io.sh'), '--batch', 'bot-status.sh', ';;', 'ci-list.sh', ';;', 'one.sh', ';;', 'two.sh'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir4, PIPELINE_IO_TMP: tmp4 } })
+    assert.match(r4.stdout, /pipeline-io: begin 2\/4\npipeline-io: large output, 5000 bytes, saved at \S+\npipeline-io: exit 2\/4 0\n/)
+  }
+  noLargePrompt()
+  // 3: the CI line of the end batch of a normal run is over its share.
+  {
+    const tmp = mkdtempSync(join(tmpdir(), 'io-sim-tmp-'))
+    const dir = mkdtempSync(join(tmpdir(), 'io-sim-'))
+    copyFileSync(new URL('../scripts/io.sh', import.meta.url), join(dir, 'io.sh'))
+    const failed = Array.from({ length: 1100 }, (_, i) => `unit-${String(i).padStart(4, '0')}`)
+    const texts = []
+    const x = await ioRun(only1('C1'), (p, o) => {
+      if (!/^io:C1#(end|endci)$/.test(o.label)) return undefined
+      const head = endHead('C1')
+      writeFileSync(join(dir, 'bot-status.sh'), `#!/bin/bash\nprintf '%s\\n' '${statusJson(head)}'\n`)
+      const ciText = JSON.stringify({ head, state: 'failure', failed, timedOut: false })
+      assert.ok(ciText.length > 12500 && ciText.length < 25000, String(ciText.length))
+      writeFileSync(join(dir, 'wait-ci.sh'), `#!/bin/bash\nprintf '%s\\n' '${ciText}'\n`)
+      const text = realIoOut(p, dir)
+      texts.push(text)
+      return { output: text }
+    }, { tmp })
+    assert.match(texts[0], /pipeline-io: begin 2\/2\npipeline-io: large output, /)
+    assert.deepEqual(ioLabels().filter(l => l.startsWith('io:C1#end')), ['io:C1#end', 'io:C1#endci'])
+    assert.deepEqual(x.C1.ci, { state: 'failure', failed })
+    noLargePrompt()
+  }
+  // 4: a status line over 25000 bytes stops, and one of 15000 bytes does not.
+  const huge = await realAnswerRun({ statusOuts: [statusLine(1800), statusLine(1800)] })
+  assert.ok(statusLine(1800).length > 25000)
+  assert.equal(huge.out.AN.ready, false)
+  assert.equal(huge.out.AN.reason, 'bot status failed: pipeline-io: output too large to hand on')
+  assert.ok(!calls.some(c => c.label === 'botanswer:AN'))
+  // 5: the temp folder cannot hold the saved file.
+  for (const folder of ['exists', 'missing']) {
+    const base5 = mkdtempSync(join(tmpdir(), 'io-sim-tmp-'))
+    const tmp = folder === 'exists' ? base5 : join(base5, 'nope')
+    assert.equal(existsSync(tmp), folder === 'exists')
+    assert.equal(line.length > 12500 && line.length < 25000, true)
+    const r = await realAnswerRun({ statusOuts: [line, line], tmp, extra: { cleanup: false } })
+    const first = r.answers[0].text
+    if (folder === 'missing') {
+      assert.match(first, /pipeline-io: begin 1\/2\npipeline-io: could not write the output file: \d+ bytes were lost[^\n]*\npipeline-io: exit 1\/2 70\n/)
+      assert.doesNotMatch(first, /saved at/)
+    } else assert.match(first, /saved at /)
+    assert.deepEqual(ioLabels(), ['io:AN#answerstart', 'io:AN#landhead', 'io:AN#answerend'], folder)
+    assert.ok(!/--batch/.test(calls.find(c => c.label === 'io:AN#landhead').prompt), folder)
+    assert.ok(calls.some(c => c.label === 'botanswer:AN'), folder)
+    assert.equal(rowsOf(calls.find(c => c.label === 'botanswer:AN').prompt).length, 1100, folder)
+    assert.ok(!JSON.stringify(r.out).includes('could not write the output file'), folder)
+    noLargePrompt()
+  }
+})
+
+await check('IO-17 a status that is read again alone and gives another head than the batch stops the run before the answer agent', async () => {
+  const line = statusLine(1100)
+  const E = sha40('e')
+  const moved = await realAnswerRun({ statusOuts: [line, statusLine(1100, E)] })
+  assert.match(moved.answers[0].text, /pipeline-io: large output, /)
+  assert.ok(isShaTest(E) && E !== RW_H)
+  assert.equal(moved.out.AN.ready, false)
+  assert.ok(moved.out.AN.reason.includes('head moved while reading'), moved.out.AN.reason)
+  assert.ok(!calls.some(c => c.label === 'botanswer:AN'))
+  const same = await realAnswerRun({ statusOuts: [line, line] })
+  assert.ok(calls.some(c => c.label === 'botanswer:AN'))
+  assert.equal(same.out.AN.ready, true)
+})
+
+await check('IO-14 the cleanup of a PR stays two calls of its own, and the sweep stays a call of its own that does not run in a refused wave', async () => {
+  const wave = args => simulate({ ...base, checkout: '/abs/co', ...args, prs: only1('C1') })
+  const x = await wave({})
+  assert.equal(x.C1.ready, true)
+  const cmds = which => cleanupCalls.filter(c => commandIn(c.prompt).includes(`cleanup.sh ${which}`) && !c.part).map(c => c.label)
+  assert.deepEqual(cleanupCalls.filter(c => !c.part).map(c => c.label), ['io:wave#cleanupsweep', 'io:C1#cleanupclones', 'io:C1#cleanupworktrees', 'io:wave#cleanupall'])
+  assert.deepEqual(cmds('clones').filter(l => l.startsWith('io:C1')), ['io:C1#cleanupclones'])
+  assert.deepEqual(cmds('worktrees'), ['io:C1#cleanupworktrees'])
+  assert.deepEqual(cmds('sweep'), ['io:wave#cleanupsweep'])
+  for (const c of cleanupCalls.filter(c => /#cleanup(sweep|clones|worktrees)$/.test(c.label))) assert.doesNotMatch(commandIn(c.prompt), /--batch/, c.label)
+  const sweepAt = timeline.indexOf('io:wave#cleanupsweep')
+  assert.ok(sweepAt > timeline.indexOf('preflight:goals') && sweepAt < timeline.indexOf('implement:C1'), timeline.join(' '))
+  const refused = await rolesRun({ probes: roleSame06, io: { exitCode: 0, output: 'ROLES DIFFER implementer.md' }, args: { checkout: '/abs/co' } })
+  assert.ok(refusedRole(refused, ['C1']))
+  assert.ok(!cleanupCalls.some(c => commandIn(c.prompt).includes('cleanup.sh sweep')))
+})
+
+await check('IO-16 a wave starts one pipeline-io agent for both the marker of the temp folder and the version check', async () => {
+  const startsBeforeC1 = () => {
+    const first = timeline.findIndex(l => /:C1(#|$)/.test(l) && !/^io:wave/.test(l))
+    return timeline.slice(0, first).filter(l => /^io:/.test(l) && l !== 'io:wave#cleanupinit' && l !== 'io:wave#version')
+  }
+  await simulate({ ...base, prs: only1('C1') })
+  assert.deepEqual(startsBeforeC1(), ['io:wave#start'])
+  // The fake runs the parts of a batch under their own labels; a call of its own would lack part: true.
+  assert.ok(versionCalls.length > 0 && versionCalls.every(c => c.part), 'a version call of its own')
+  assert.ok(cleanupCalls.filter(c => /#cleanupinit$/.test(c.label)).every(c => c.part), 'an init call of its own')
+  const cmd = commandIn(startCalls[0].prompt)
+  assert.ok(cmd.includes('cleanup.sh init') && cmd.includes('plugin-version.sh'), cmd)
+  const withVer = async (answer, check) => {
+    versionAnswer = answer
+    try { await simulate({ ...base, prs: only1('C1') }); check() } finally { versionAnswer = { exitCode: 0, output: 'OK' } }
+  }
+  const clonesRan = () => cleanupCalls.some(c => c.label === 'io:C1#cleanupclones')
+  await withVer({ exitCode: 0, output: 'WARN plugin is old' }, () => {
+    assert.ok(lastResult.warnings.includes('WARN plugin is old'))
+    assert.ok(clonesRan())
+  })
+  await withVer({ exitCode: 3, output: 'no network' }, () => {
+    assert.ok(logs.some(l => l.startsWith('version check could not run:')))
+    assert.deepEqual(lastResult.warnings, [])
+    assert.ok(clonesRan())
+  })
+  cleanupMode = 'refused'
+  try {
+    await simulate({ ...base, prs: only1('C1') })
+    assert.ok(logs.some(l => l.startsWith('clones cleanup is off for this run:')))
+    assert.ok(!cleanupCalls.some(c => commandIn(c.prompt).includes('cleanup.sh clones')))
+    assert.deepEqual(lastResult.warnings, [])
+  } finally { cleanupMode = 'ok' }
+  await simulate({ ...base, cleanup: false, prs: only1('C1') })
+  assert.equal(startCalls.length, 0)
+  assert.equal(versionCalls.length, 1)
+  assert.ok(!cleanupCalls.some(c => commandIn(c.prompt).includes('cleanup.sh init')))
+  assert.deepEqual(timeline.filter(l => l.startsWith('io:wave')), ['io:wave#version'])
+})
+
+await check('IO-18 a batch runs under the agentPrPipelineScript() host hook as one command, and a call that dies once is tried once more', async () => {
+  const args = { ...base, prs: only1('C1') }
+  const { plain, hosted } = await hostedPair(args)
+  assert.deepEqual(hosted.prs, plain.prs)
+  assert.deepEqual(hosted.result.warnings, plain.result.warnings)
+  assert.ok(!hosted.calls.some(c => c.agentType === 'agent-pr-pipeline:pipeline-io'), 'no pipeline-io agent under the hook')
+  const batches = hosted.host.filter(h => h.command.includes('io.sh --batch '))
+  assert.ok(batches.length >= 2, batches.map(h => h.label).join(' '))
+  for (const h of batches) {
+    const twin = plain.calls.find(c => c.label === h.label && c.agentType === 'agent-pr-pipeline:pipeline-io')
+    assert.equal(h.command, commandOf(twin.prompt), h.label)
+  }
+  // Case 2: the end batch dies once, by a throw or by a null, and a pipeline-io agent dies once.
+  for (const how of ['throw', 'null']) {
+    hostOnce.set('io:C1#end', how)
+    const x = await simulate(args, GOOD, true)
+    assert.equal(x.C1.ready, true, how)
+    assert.equal(hostCalls.filter(h => h.label === 'io:C1#end').length, 2, how)
+    assert.ok(logs.some(l => l === `io:C1#end: script step died (${how === 'throw' ? 'host could not spawn bash' : 'no result'}), retrying once`), JSON.stringify(logs.filter(l => /died/.test(l))))
+  }
+  agentDiesOnce.add('io:C1#end')
+  const y = await simulate(args)
+  assert.equal(y.C1.ready, true)
+  assert.equal(calls.filter(c => c.label === 'io:C1#end').length, 2)
+  assert.ok(logs.some(l => /^io:C1#end: agent died \(.*\), retrying once$/.test(l)))
+  // Case 3: it returns null on every call.
+  hostDown.add('io:C1#end')
+  try {
+    const z = await simulate(args, GOOD, true)
+    assert.equal(hostCalls.filter(h => h.label === 'io:C1#end').length, 2)
+    assert.equal(z.C1.reason, 'final facts: cannot read the head and the bots: pipeline-io failed')
+  } finally { hostDown.delete('io:C1#end') }
 })
