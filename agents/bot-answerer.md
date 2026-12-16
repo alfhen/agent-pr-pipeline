@@ -20,6 +20,12 @@ You answer review bot comments on a pull request.
 - When the own-commits rule made you check out a remote head, write the answer marker of the review-body comment with that head, not the pinned head, because you read the reviews of that head.
 - If you changed code, run the checks your task lists, then commit and push. Never force-push.
 - When a fix of yours settles a minor issue already filed from this PR's review, add `Closes #N` for it on its own line in the PR body.
+- Answer with one row for each finding your task lists, as `findings`: `{ source, id, item, title, rankText, action, reason }`. Your task gives the ids and the rank words, and an answer with no row for one of them stops the PR.
+- When every open finding below has a rank word of Minor, Trivial, Nitpick, Low or Info (case, spaces at the ends and signs do not count), and the PR is a plan PR or has a pipeline-bot-answer comment of your own account, push nothing: answer each thread in words, and give each item of a review body its answer line.
+- A comment counts for this rule only when its author is the login that `gh api user` prints; a comment of another account does not count.
+- The round of a head that already has a pipeline-bot-answer comment of your own account whose marker names that head is not minor-only: fix what is right and push, as for any finding.
+- The marker of the answer comment names the head whose bot reviews you read; when a later head check accepts another head before you have made a commit, read the bot reviews again for that head and name that head in the marker.
+- Never add a mechanism that the plan decided against.
 - Any code you change is tested and reviewed again by other agents before the PR can land. Keep each change small and give each one a test that fails without it.
 
 ## Rules

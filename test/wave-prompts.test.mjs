@@ -329,3 +329,27 @@ test('verify prompt: a case that cannot run alone is a not-run cause', () => {
 test('verify prompt: not-run for a case that cannot run alone wins over the full-file run', () => {
   assert.match(src, /cause case cannot run alone, even when its full-file run fails without the change/)
 })
+
+// BA: the role file holds the rules in the words that the answer prompt and the skill step use.
+const roleText = readFileSync(new URL('../agents/bot-answerer.md', import.meta.url), 'utf8')
+const skillText = readFileSync(new URL('../skills/pr-pipeline/SKILL.md', import.meta.url), 'utf8')
+const ruleOf = (start) => {
+  const line = roleText.split('\n').find((l) => l.startsWith(`- ${start}`))
+  assert.ok(line, start)
+  return line.slice(2)
+}
+for (const [name, start] of [['the minor-only rule', 'When every open finding below'], ['the own-account condition', 'A comment counts for this rule only'], ['the same-head rule', 'The round of a head that already has'], ['the #967 marker rule', 'The marker of the answer comment names']]) {
+  test(`BA-8 ${name} stands in the same words in the role file, the answer prompt and SKILL.md`, () => {
+    const rule = ruleOf(start)
+    assert.ok(src.includes(rule), 'run-wave.js')
+    assert.ok(skillText.includes(rule), 'SKILL.md')
+  })
+}
+
+test('BA-8 both role files hold the rule that a fixer adds no mechanism the plan decided against', () => {
+  for (const f of ['bot-answerer', 'land-fixer']) {
+    assert.match(readFileSync(new URL(`../agents/${f}.md`, import.meta.url), 'utf8'), /decided against/, f)
+  }
+  assert.ok(skillText.includes('botFindings'))
+  assert.ok(skillText.includes('declined major does not hold'))
+})

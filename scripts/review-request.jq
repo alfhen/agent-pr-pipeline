@@ -27,5 +27,8 @@ def stripComments: gsub("<!--(.|\n)*?-->"; "") | gsub("^\\s+|\\s+$"; "");
 def nofinding: test("^Gitar has auto-approved this PR"; "i")
   or (test("Actionable comments posted: 0") and (test("Outside diff range|Nitpick|Duplicate comments|comments \\([1-9]"; "i") | not));
 
+# One filter for every bot review list: an empty or known no-finding body is never a finding.
+def holdsFinding: (.body // "" | stripComments) as $b | ($b | length) > 0 and ($b | nofinding | not);
+
 # The review ids that the second line of each of the given answer comment bodies lists. The caller passes only trusted bodies.
 def listedReviewIds($bodies): [$bodies[] | split("\n")[1] // "" | rtrimstr("\r") | capture("^<!-- pipeline-reviews (?<ids>[0-9]+(,[0-9]+)*) -->$") | .ids | split(",")[]];

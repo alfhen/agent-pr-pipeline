@@ -287,6 +287,15 @@ def fourthWhy:
       then "clean review: a CHANGES_REQUESTED review of the bot has no later approval"
     elif $problems != [] then "clean review: rule A: " + $problems[0]
     else null end;
+# With --arg items 1 --argjson ids [<review id>, ...] the output is the items of those reviews, for bot-status.sh: one {review, item, rank} for each item of a body that
+# parseBody reads, in the order of itemBlocks, with the rank word cut to 20 letters. A body that parseBody cannot read, or one with a block whose count does not fit, gives one item with an empty rank.
+def itemsOf($ids):
+  [$ids[] as $id | ($in.reviews[] | select(.id == $id)) as $rv
+    | ($rv.body // "" | gsub(frameComment; "") | gsub("^\\s+|\\s+$"; "") | parseBody) as $p
+    | (if $p == null or any(itemBlocks($p)[]; .countsFit | not) then [{w: ""}] else (itemBlocks($p) | map(.items) | add // []) end) as $items
+    | range(0; $items | length) as $i
+    | {review: $id, item: $i, rank: ($items[$i].w // "" | gsub("[^A-Za-z]"; "") | .[0:20])}];
 ($old | map(sub(" \\(.*\\)$"; ""))) as $oldLogins
-| if $ARGS.named.why == "1" then (if ($old | length) > 0 then "" else (fourthWhy // "") end)
+| if $ARGS.named.items == "1" then itemsOf($ARGS.named.ids)
+  elif $ARGS.named.why == "1" then (if ($old | length) > 0 then "" else (fourthWhy // "") end)
   else $old + (if ($oldLogins | index($cr)) == null and fourthWhy == null then [$cr + " (clean review)"] else [] end) end
