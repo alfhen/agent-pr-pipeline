@@ -119,6 +119,10 @@ test('an output file that cannot be written is a failure, never exit 0 and never
 const batchLimit = name => Number(new RegExp(`^${name}=(\\d+)$`, 'm').exec(readFileSync(join(root, 'scripts/io.sh'), 'utf8'))[1])
 const STATUS_SHARE = batchLimit('BATCH_STATUS_LIMIT')
 const OTHERS_SHARE = batchLimit('BATCH_OTHERS_LIMIT')
+test('the two batch limits are 12500 bytes each', () => {
+  assert.equal(STATUS_SHARE, 12500)
+  assert.equal(OTHERS_SHARE, 12500)
+})
 const bytes = (name, body) => stub(name, body)
 const batch = (tmp, steps) => {
   const args = steps.flatMap((s, i) => (i ? [';;'] : []).concat(s))

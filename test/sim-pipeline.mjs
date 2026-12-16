@@ -1,6 +1,6 @@
 // Runs workflow/pr-pipeline.js against a fake agent() that returns schema-shaped answers.
 // Usage: node test/sim-pipeline.mjs (exits non-zero on the first failed check).
-import { readFileSync, readdirSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, chmodSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9419,7 +9419,7 @@ await check('IO-10 a land fix with an eval list and code from the fixer reads in
     const x = await ioRun(item(), (p, o) => verifyCi(p, o))
     assert.equal(x.LA.ready, true, x.LA.reason)
     const labels = ioLabels()
-    assert.ok(labels.length <= 7, labels.join(' '))
+    assert.deepEqual(labels, ['io:LA#landstart', 'io:LA#landhead1', 'io:LA#landbase1', 'io:LA#landcommits1', 'io:LA#changedland1', 'io:LA#botstatus', 'io:LA#end'])
     assert.equal(labels[0], 'io:LA#landstart')
     assert.equal(labels.at(-1), 'io:LA#end')
     const all = calls.map(c => c.label)
@@ -9597,6 +9597,19 @@ await check('IO-13 a batch never fails a read that a single call makes: an outpu
   assert.ok(ioLabels().includes('io:AN#cichecks'))
   assert.ok(!/--batch/.test(calls.find(c => c.label === 'io:AN#cichecks').prompt))
   assert.deepEqual(two.out.AN.untested.filter(u => /covered by CI check/.test(u)), [`AN-2 (covered by CI check ${names.at(-1)})`])
+  // The share of a script that is not bot-status.sh is 4166 bytes in a batch of four: a list of 5000 bytes goes to a file.
+  {
+    const tmp4 = mkdtempSync(join(tmpdir(), 'io-sim-tmp-'))
+    const dir4 = mkdtempSync(join(tmpdir(), 'io-sim-'))
+    copyFileSync(new URL('../scripts/io.sh', import.meta.url), join(dir4, 'io.sh'))
+    const stub4 = (n, body) => { writeFileSync(join(dir4, n), `#!/bin/bash\n${body}\n`); chmodSync(join(dir4, n), 0o755) }
+    stub4('bot-status.sh', 'echo status')
+    stub4('ci-list.sh', `printf '%s' "$(head -c 5000 /dev/zero | tr '\\0' c)"`)
+    stub4('one.sh', 'echo one')
+    stub4('two.sh', 'echo two')
+    const r4 = spawnSync('bash', [join(dir4, 'io.sh'), '--batch', 'bot-status.sh', ';;', 'ci-list.sh', ';;', 'one.sh', ';;', 'two.sh'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir4, PIPELINE_IO_TMP: tmp4 } })
+    assert.match(r4.stdout, /pipeline-io: begin 2\/4\npipeline-io: large output, 5000 bytes, saved at \S+\npipeline-io: exit 2\/4 0\n/)
+  }
   noLargePrompt()
   // 3: the CI line of the end batch of a normal run is over its share.
   {
@@ -9686,6 +9699,9 @@ await check('IO-16 a wave starts one pipeline-io agent for both the marker of th
   }
   await simulate({ ...base, prs: only1('C1') })
   assert.deepEqual(startsBeforeC1(), ['io:wave#start'])
+  // The fake runs the parts of a batch under their own labels; a call of its own would lack part: true.
+  assert.ok(versionCalls.length > 0 && versionCalls.every(c => c.part), 'a version call of its own')
+  assert.ok(cleanupCalls.filter(c => /#cleanupinit$/.test(c.label)).every(c => c.part), 'an init call of its own')
   const cmd = commandIn(startCalls[0].prompt)
   assert.ok(cmd.includes('cleanup.sh init') && cmd.includes('plugin-version.sh'), cmd)
   const withVer = async (answer, check) => {

@@ -1894,10 +1894,9 @@ async function minorScope(pr) {
 }
 
 // The branch head on GitHub, for a failed revert: the agents' own answers can name a sha the branch no longer holds. Null when unreadable.
-async function branchHead(pr, label = 'minorhead') {
-  const io = await ioCall(pr, `io:${pr.id}#${label}`, 'gate-files.sh', `${REPO} --head ${pr.branch}`)
-  const m = io && io.exitCode === 0 ? /^HEAD (\S+)$/m.exec(io.output) : null
-  return m ? m[1] : null
+async function branchHead(pr) {
+  const tip = tipOf(await ioCall(pr, `io:${pr.id}#minorhead`, 'gate-files.sh', `${REPO} --head ${pr.branch}`))
+  return tip.fail ? null : tip.tip
 }
 
 // The branch head, only when a script finds its tree equal to the signed-off one. The reverting agent's own sha is never trusted.
