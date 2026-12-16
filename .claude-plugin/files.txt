@@ -70,7 +70,7 @@ b6d6d90a4b5a6fd64e8a792c3d4ab8032cf44fc6 scripts/wait-bots.sh
 5f5949cdc8e2551c8f81f701dacfed8b43b78c0b skills/cloud-routines/SKILL.md
 bb73f6cbe0ec7e7bb3c8f4421551b5d27e8aa3c7 skills/pr-pipeline/SKILL.md
 c6964fe8bf306c23d738bc2cfd58a55a18056ea3 skills/write-goals/SKILL.md
-a61436953979dab0be71693b27e3bfe431f4d4c0 templates/AGENTS-section.md
+2611ffdda5848e8afa94b5024aa46b839085e898 templates/AGENTS-section.md
 da1165c50617506cd97855bf1c610e267359baf3 templates/goals.md
 df4dc745b16db5b2413669adfb16c54c595fc8df templates/pipeline.json
 c00d7f6a08a7839a2591828fbea685215a9cdf71 templates/plan.md
