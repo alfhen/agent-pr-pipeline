@@ -1176,6 +1176,8 @@ async function endFacts(pr, n, expected, answer = false) {
   if (!state || !['pending', 'success', 'failure', 'noRuns'].includes(state.state)) return { ok: false, reason: `final facts: cannot read the CI state: ${ci ? ci.output.trim() : 'pipeline-io failed'}` }
   const branch = answer ? tipOf(tipIo) : { tip: null }
   if (!isSha(status.head) || !isSha(state.head) || branch.fail) return { ok: false, reason: 'final facts: head not a sha' }
+  // A status that was read again in a call of its own must still be the head the batch saw: that is a move, not a wrong branch.
+  if (answer && st.again && isSha(branch.tip) && branch.tip !== status.head) return { ok: false, reason: `final facts: head moved while reading (${status.head} is not ${branch.tip})` }
   if (answer && branch.tip !== status.head) return { ok: false, reason: wrongBranch(pr, n, branch.tip, status.head) }
   if (state.head !== status.head) return { ok: false, reason: `final facts: head moved while reading (${state.head} is not ${status.head})` }
   if (!expected || !status.head.startsWith(expected)) return { ok: false, reason: `final facts: head moved (${status.head} does not extend the checked ${expected})`, head: status.head }

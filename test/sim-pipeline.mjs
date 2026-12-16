@@ -9395,6 +9395,21 @@ await check('IO-9 the head checks at the end of a run stay', async () => {
   assert.equal(wrong.AN.reason, `answer run: the branch b-AN is at ${B}, not at the head ${RW_H2} of PR #8`)
 })
 
+await check('IO-9b the end of an answer run, status read again alone with another head, stops with head moved while reading', async () => {
+  const B = sha40('b')
+  assert.notEqual(B, RW_H2)
+  const run = again => ioRun([rwItem()], rwHook({ hook: (p, o) => {
+    if (o.label === 'io:AN#answerend') return { output: `pipeline-io: begin 1/3\nHEAD ${RW_H2}\npipeline-io: exit 1/3 0\npipeline-io: begin 2/3\npipeline-io: large output, 15000 bytes, saved at /x/io-large.abc123\npipeline-io: exit 2/3 0\npipeline-io: begin 3/3\n${ciJson(RW_H2)}\npipeline-io: exit 3/3 0` }
+    if (o.label === 'io:AN#endstatus') return ioWrap(o.label, { exitCode: 0, output: statusJson(again) })
+    return undefined
+  } }), { botWaitMinutes: 0 })
+  const moved = await run(B)
+  assert.equal(moved.AN.ready, false)
+  assert.ok(moved.AN.reason.includes('head moved while reading'), moved.AN.reason)
+  const same = await run(RW_H2)
+  assert.equal(same.AN.ready, true, same.AN.reason)
+})
+
 await check('IO-10 a land fix with an eval list and code from the fixer reads in fewer agents, and each exit code comes from its own marker', async () => {
   const LA_LIST = { evals: [ev('LA-1', 'behaviour'), ev('LA-2', 'error path')], noErrorPath: '' }
   const item = () => [{ ...LANDS[0], id: 'LA', branch: 'b-LA', evals: LA_LIST }]
