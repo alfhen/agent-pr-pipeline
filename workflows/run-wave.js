@@ -649,6 +649,7 @@ const PREFLIGHT = {
     goals: { type: 'number' },
     nonGoals: { type: 'number' },
     missing: { type: 'array', items: { type: 'string' } },
+    release: { type: 'string' },
   },
   required: ['ok', 'exists', 'missing'],
 }
@@ -1148,16 +1149,34 @@ const untestedKey = (pr, item) => {
   return best === null ? `text:${item}` : `id:${best}`
 }
 
+// A head reaches the result, the land value, prompts and commands, so no read of one passes without this format.
+const isSha = h => typeof h === 'string' && /^[0-9a-f]{40}$/.test(h)
+const wrongBranch = (pr, n, tip, head) => `answer run: the branch ${pr.branch} is at ${tip || 'an unreadable head'}, not at the head ${head} of PR #${n}`
+// The branch head from `gate-files.sh --head`: { tip } (null when unreadable), or { fail } for a head that is not a sha.
+const tipOf = io => {
+  const m = io && io.exitCode === 0 ? /^HEAD (\S+)$/m.exec(io.output) : null
+  return m && !isSha(m[1]) ? { fail: true } : { tip: m ? m[1] : null }
+}
+
 // The end of a run reports what GitHub holds now, not what an agent said: the head, the approving bots and the CI state of that head.
 // An agent may report a short or an older head after bot-answer commits. Without pluginRoot nothing can read GitHub, and the result keeps the agent values.
-async function endFacts(pr, n, expected) {
+// The two reads (and, for an answer run, the branch head) are one batch. With answer true the branch must be the head of the PR.
+async function endFacts(pr, n, expected, answer = false) {
   if (!PLUGIN_ROOT) return { ok: true, head: expected, approvedBy: null, ci: null }
-  const st = await ioCall(pr, `io:${pr.id}#endstatus`, 'bot-status.sh', `${REPO} ${n}`, { phase: 'Bots' })
+  const steps = [
+    ...(answer ? [{ script: 'gate-files.sh', args: `${REPO} --head ${pr.branch}`, label: `io:${pr.id}#answerbranch1` }] : []),
+    { script: 'bot-status.sh', args: `${REPO} ${n}`, label: `io:${pr.id}#endstatus` },
+    { script: 'wait-ci.sh', args: `${REPO} ${n} 1`, label: `io:${pr.id}#endci` },
+  ]
+  const got = await ioBatch(pr, `io:${pr.id}#${answer ? 'answerend' : 'end'}`, steps, { phase: 'Bots' })
+  const [tipIo, st, ci] = answer ? got : [null, ...got]
   const status = st && st.exitCode === 0 ? jsonLine(st.output) : null
   if (!status || !Array.isArray(status.approvedBy) || !status.head) return { ok: false, reason: `final facts: cannot read the head and the bots: ${st ? st.output.trim() : 'pipeline-io failed'}` }
-  const ci = await ioCall(pr, `io:${pr.id}#endci`, 'wait-ci.sh', `${REPO} ${n} 1`, { phase: 'Bots' })
   const state = ci && ci.exitCode === 0 ? jsonLine(ci.output) : null
   if (!state || !['pending', 'success', 'failure', 'noRuns'].includes(state.state)) return { ok: false, reason: `final facts: cannot read the CI state: ${ci ? ci.output.trim() : 'pipeline-io failed'}` }
+  const branch = answer ? tipOf(tipIo) : { tip: null }
+  if (!isSha(status.head) || !isSha(state.head) || branch.fail) return { ok: false, reason: 'final facts: head not a sha' }
+  if (answer && branch.tip !== status.head) return { ok: false, reason: wrongBranch(pr, n, branch.tip, status.head) }
   if (state.head !== status.head) return { ok: false, reason: `final facts: head moved while reading (${state.head} is not ${status.head})` }
   if (!expected || !status.head.startsWith(expected)) return { ok: false, reason: `final facts: head moved (${status.head} does not extend the checked ${expected})`, head: status.head }
   const failed = Array.isArray(state.failed) ? state.failed : []
@@ -1313,9 +1332,11 @@ Return readyToMerge, headSha, notes and worktree (\`git rev-parse --show-topleve
 
 ${prBlock(pr)}${designRulesText(pr)}`
 
+// The prompt names no release, so the release in the answer can come only from the role file the session loaded.
 const preflightPrompt = () => `Task: check the goals document ${GOALS} on the default branch of ${REPO}.
 Read it with \`gh api repos/${REPO}/contents/${GOALS} --jq .content | base64 --decode\`. If that fails, the file does not exist.
-Return ok, exists, the two counts, and missing: a short list of what is absent (for example "file", "Goals section", "Non-goals items").`
+Return ok, exists, the two counts, and missing: a short list of what is absent (for example "file", "Goals section", "Non-goals items").
+Also return release: the release that your own instructions name. Your instructions hold one line of the form "Role files of release <version>.". Return that version in release. If your instructions hold no such line, return the two words "no line". Answer this from your own instructions only: run no command and read no file for it.`
 
 // The probe has no version and no folder in it: the answer must come from the role file the session loaded.
 const roleProbePrompt = () => `Task: say which release your own instructions name.
@@ -1381,12 +1402,11 @@ const readIo = text => {
   return { exitCode: -1, output: IO_TOO_LARGE }
 }
 const fenceFor = text => '`'.repeat(Math.max(3, ...(text.match(/`+/g) || []).map(r => r.length + 1)))
-// The only place that builds a pipeline-io command. opts: { phase, role, write: { path, text } }.
-// With write, the agent first writes the text to the path (the Write tool), then runs the command.
-// A host's agentPrPipelineScript() gets the same command and file, and returns what the command printed (stdout and stderr), which
-// readIo reads as it reads an agent's answer. A throw or a null return is a dead call: like call(), it is logged and tried once more.
-async function ioCall(pr, label, script, args, opts = {}) {
-  const command = `PIPELINE_IO_TMP=${shq(TMP)} bash ${PLUGIN_ROOT}/scripts/io.sh ${script} ${args}`
+// Runs one command through a host's agentPrPipelineScript() or a pipeline-io agent, and returns what it printed, or null when the call
+// died. opts: { phase, role, write: { path, text }, batch: <number of scripts> }. With write, the agent first writes the text to the path
+// (the Write tool), then runs the command. A host's hook gets the same command and file, and returns what the command printed (stdout
+// and stderr). A throw or a null return is a dead call: like call(), it is logged and tried once more.
+async function ioText(pr, label, command, opts) {
   if (SCRIPT) {
     const step = { command, label, phase: opts.phase || ROLES[opts.role || 'io'].phase, ...(opts.write ? { write: { path: opts.write.path, text: opts.write.text } } : {}) }
     const attempt = async () => { try { return { out: await SCRIPT(step) } } catch (e) { return { err: e } } }
@@ -1395,9 +1415,10 @@ async function ioCall(pr, label, script, args, opts = {}) {
       log(`${label}: script step died (${got.err ? got.err.message : 'no result'}), retrying once`)
       got = await attempt()
     }
-    return got.err || got.out == null ? null : readIo(got.out)
+    return got.err || got.out == null ? null : got.out
   }
   const fence = opts.write ? fenceFor(opts.write.text) : ''
+  const batch = opts.batch
   const prompt = `Task: ${opts.write ? 'write one file, run one command' : 'run one command'} and return everything it printed, exactly as printed.
 Plugin folder: ${PLUGIN_ROOT}. Run scripts only from this folder, never from a clone of ${REPO}.
 ${opts.write ? `File: ${opts.write.path}
@@ -1406,10 +1427,58 @@ ${fence}
 ${opts.write.text}
 ${fence}
 ` : ''}Command: \`${command}\`
-Return output: the full text from the line \`pipeline-io: begin\` to the line \`pipeline-io: exit <n>\`. Add nothing. Never report an exit code yourself.
-If the answer is short and names a saved file (\`pipeline-io: large output\`), or the Bash tool says the output was too large to return inline, return that text as it is: do not read the saved file, cut the output or run the command again.`
+Return output: the full text from the line \`pipeline-io: begin${batch ? ' 1/' + batch : ''}\` to the line \`pipeline-io: exit ${batch ? batch + '/' + batch + ' ' : ''}<n>\`. Add nothing. Never report an exit code yourself.
+${batch ? 'The command runs several scripts, each between its own begin and exit lines. Return every line of all of them, in order, and change none. ' : ''}If the answer is short and names a saved file (\`pipeline-io: large output\`), or the Bash tool says the output was too large to return inline, return that text as it is: do not read the saved file, cut the output or run the command again.`
   const got = await call(opts.role || 'io', pr, prompt, label, { schema: IO, ...(opts.phase ? { phase: opts.phase } : {}) })
-  return got ? readIo(got.output) : null
+  return got ? got.output : null
+}
+// The only place that builds a pipeline-io command for one script.
+async function ioCall(pr, label, script, args, opts = {}) {
+  const text = await ioText(pr, label, `PIPELINE_IO_TMP=${shq(TMP)} bash ${PLUGIN_ROOT}/scripts/io.sh ${script} ${args}`, opts)
+  return text == null ? null : readIo(text)
+}
+
+// The batch form of io.sh. The exit code of every script comes only from the markers of its own part, and the markers must be exactly
+// begin 1/n, exit 1/n, begin 2/n, ... in this order and no other marker-like line: a missing, repeated or foreign marker line (also
+// one that the output of a script prints to imitate another script's) fails every script of the batch.
+const IO_MARKER = /^pipeline-io: (begin|exit)( |$)/
+const IO_MARK_BEGIN = /^pipeline-io: begin (\d+)\/(\d+)\s*$/
+const IO_MARK_EXIT = /^pipeline-io: exit (\d+)\/(\d+) (\d+)\s*$/
+const IO_BAD_BATCH = 'pipeline-io: the batch markers are not intact'
+const IO_NO_FILE = 'pipeline-io: could not write the output file'
+const readBatch = (text, n) => {
+  const failAll = output => Array.from({ length: n }, () => ({ exitCode: -1, output }))
+  const lines = String(text).split('\n')
+  const marks = []
+  lines.forEach((l, at) => { if (IO_MARKER.test(l)) marks.push({ l, at }) })
+  const keyOf = l => { const b = IO_MARK_BEGIN.exec(l); if (b) return `begin ${b[1]}/${b[2]}`; const e = IO_MARK_EXIT.exec(l); return e ? `exit ${e[1]}/${e[2]}` : null }
+  const want = []
+  for (let i = 1; i <= n; i++) want.push(`begin ${i}/${n}`, `exit ${i}/${n}`)
+  if (marks.length !== want.length || marks.some((m, k) => keyOf(m.l) !== want[k])) {
+    return failAll(marks.length === 0 && /too large to return inline/.test(String(text)) ? `${IO_TOO_LARGE}: the Bash tool did not return it inline` : IO_BAD_BATCH)
+  }
+  return Array.from({ length: n }, (_, i) => {
+    const body = lines.slice(marks[2 * i].at + 1, marks[2 * i + 1].at)
+    const exitCode = Number(IO_MARK_EXIT.exec(marks[2 * i + 1].l)[3])
+    // A saved file is never read in a batch: the caller runs the script again in a call of its own.
+    if (body.length === 1 && (IO_LARGE.test(body[0]) || body[0].startsWith(IO_NO_FILE))) return { exitCode, output: body[0], again: true }
+    if (body.some(l => l.startsWith('pipeline-io: large output'))) return { exitCode: -1, output: `${IO_TOO_LARGE}: the saved file is not named in the batch form` }
+    return { exitCode, output: body.join('\n') }
+  })
+}
+// steps: [{ script, args, label }], the label is the one of the call of its own that reads the script again when its output went to a
+// file. Returns one result for each script in the form ioCall returns, with again: true on a result that was read again.
+async function ioBatch(pr, label, steps, opts = {}) {
+  const command = `PIPELINE_IO_TMP=${shq(TMP)} bash ${PLUGIN_ROOT}/scripts/io.sh --batch ${steps.map(s => `${s.script} ${s.args}`.trim()).join(" ';;' ")}`
+  const text = await ioText(pr, label, command, { ...opts, batch: steps.length })
+  if (text == null) return steps.map(() => null)
+  const results = readBatch(text, steps.length)
+  for (let i = 0; i < steps.length; i++) {
+    if (!results[i].again) continue
+    const once = await ioCall(pr, steps[i].label, steps[i].script, steps[i].args, opts)
+    results[i] = once ? { ...once, again: true } : null
+  }
+  return results
 }
 // The paths on the Touches: line. Text in brackets is a note and backticks are quoting.
 const touchesOf = brief => {
@@ -1800,13 +1869,15 @@ async function docsStep(pr, signedSha, history, minors) {
 }
 
 // The CI check names the repo accepts for a `ci` eval result, read by one script from the default branch. [] when they cannot be read.
-async function ciChecksOf(pr) {
-  if (!PLUGIN_ROOT) return []
-  const io = await ioCall(pr, `io:${pr.id}#cichecks`, 'gate-files.sh', `${REPO} --ci-checks`)
+const ciNamesOf = io => {
   const m = io && io.exitCode === 0 ? /^CICHECKS (\[.*\])$/m.exec(io.output) : null
   let names = null
   try { names = m ? JSON.parse(m[1]) : null } catch (e) { names = null }
   return Array.isArray(names) && names.every(n => typeof n === 'string') ? names : []
+}
+async function ciChecksOf(pr) {
+  if (!PLUGIN_ROOT) return []
+  return ciNamesOf(await ioCall(pr, `io:${pr.id}#cichecks`, 'gate-files.sh', `${REPO} --ci-checks`))
 }
 
 // The files the PR changes except the fixed floor, read by gate-files.sh --scope from the branch compare. Null when they cannot be read,
@@ -2017,12 +2088,16 @@ async function checkNewCode(pr, { tag, label, role, what, reviewPrompt, before, 
 const botCheck = (pr, n, fromSha, answer, history, minors, issues = [], known = [], hooks = {}) => checkNewCode(pr,
   { tag: 'bots', label: 'botreview', role: 'botReview', what: 'bot answer check', reviewPrompt: (round, prior, siblings) => botReviewPrompt(pr, n, round, fromSha, answer, history, prior, siblings, issues, minors.concat(known)), ...hooks }, history, minors)
 
-// The PR head from the status script, which pipeline-io already runs.
-async function readHead(pr, n, label) {
-  const st = await ioCall(pr, `io:${pr.id}#${label}`, 'bot-status.sh', `${REPO} ${n}`, { phase: 'Land fix' })
+// The PR head from the status script, which pipeline-io already runs. The reason never holds the text of a head that is not a sha.
+const headOf = (st, what = 'land fix: cannot read the head') => {
   const status = st && st.exitCode === 0 ? jsonLine(st.output) : null
-  if (!status || !/^[0-9a-f]{40}$/.test(status.head)) return { fail: `land fix: cannot read the head: ${st ? st.output.trim() : 'pipeline-io failed'}` }
-  return { head: status.head }
+  if (!status) return { fail: `${what}: ${st ? st.output.trim() : 'pipeline-io failed'}` }
+  if (!isSha(status.head)) return { fail: `${what}: head not a sha` }
+  return { head: status.head, status }
+}
+async function readHead(pr, n, label) {
+  const r = headOf(await ioCall(pr, `io:${pr.id}#${label}`, 'bot-status.sh', `${REPO} ${n}`, { phase: 'Land fix' }))
+  return r.fail ? { fail: r.fail } : { head: r.head }
 }
 
 // The land-fixer's own code is checked by other agents, like the bot answer's. The decision rests on the exit code of
@@ -2073,12 +2148,35 @@ async function landFixCheck(pr, n, beforeSha, fixerSha, history, minors) {
   return check.ok ? { ...check, headSha: head } : check
 }
 
+// The reads at the start of a land fix and of an answer run, in one batch: the CI check names (only when the PR has an eval list),
+// the PR head with the bot status, and for an answer run the branch head. A call with one script keeps its single form.
+// A head is checked before it leaves this function. again is true when the status went over its share and was read again alone.
+async function startReads(pr, n, withCi) {
+  const steps = [
+    ...(withCi ? [{ script: 'gate-files.sh', args: `${REPO} --ci-checks`, label: `io:${pr.id}#cichecks` }] : []),
+    { script: 'bot-status.sh', args: `${REPO} ${n}`, label: `io:${pr.id}#landhead` },
+    ...(pr.answer ? [{ script: 'gate-files.sh', args: `${REPO} --head ${pr.branch}`, label: `io:${pr.id}#answerbranch0` }] : []),
+  ]
+  const got = steps.length === 1
+    ? [await ioCall(pr, steps[0].label, steps[0].script, steps[0].args, { phase: 'Land fix' })]
+    : await ioBatch(pr, `io:${pr.id}#${pr.answer ? 'answerstart' : 'landstart'}`, steps, { phase: 'Land fix' })
+  const names = withCi ? ciNamesOf(got[0]) : []
+  const st = got[withCi ? 1 : 0]
+  // The status of an answer run is the one its answer step uses, so its failure reads as a failed bot status.
+  const head = headOf(st, pr.answer ? 'bot status failed' : undefined)
+  if (head.fail) return { names, fail: head.fail }
+  if (!pr.answer) return { names, head: head.head }
+  const branch = tipOf(got[got.length - 1])
+  if (branch.fail) return { names, fail: 'answer run: head not a sha' }
+  return { names, head: head.head, status: head.status, tip: branch.tip, again: !!(st && st.again) }
+}
+
 const botCodeChanged = b => !!(b.answer && b.answer.codeChanged)
 const noteBots = (pr, n, b) => { if (botCodeChanged(b)) botChangedState[pr.id] = n; return b }
 
 // The answer step and the declined-findings verdict, in rounds that share the botCheckRounds of the bot check. A round reads the status line, runs the answer agent
 // when a finding is open, and then has up to two jobs: the tester and the reviewer on a head with code they have not seen, and one verdict call for each major finding.
-async function bots(pr, n, headSha, issues, history, minors) {
+async function bots(pr, n, headSha, issues, history, minors, read) {
   if (!PLUGIN_ROOT) return { ok: false, reason: 'pluginRoot missing: the bot step needs it to run the status script', headSha }
   let wait
   if (BOT_WAIT_MIN === 0) {
@@ -2093,7 +2191,8 @@ async function bots(pr, n, headSha, issues, history, minors) {
     const status = st && st.exitCode === 0 ? jsonLine(st.output) : null
     return !status || !Array.isArray(status.approvedBy) ? { fail: `bot status failed: ${st ? st.output.trim() : 'pipeline-io failed'}` } : { status }
   }
-  const first = await readStatus('botstatus')
+  // read: the status that the start batch of an answer run already read. With a wait it is stale by then, so it is read again.
+  const first = read && BOT_WAIT_MIN === 0 && Array.isArray(read.approvedBy) ? { status: read } : await readStatus('botstatus')
   if (first.fail) return { ok: false, reason: first.fail, headSha, wait }
   let status = first.status
   if (typeof status.head !== 'string' || !headSha || !status.head.startsWith(headSha)) return { ok: false, reason: `bot status: head moved (${status.head} is not ${headSha})`, headSha, wait }
@@ -2307,12 +2406,14 @@ async function evaluateWave(prs) {
 const shq = text => "'" + String(text).replace(/'/g, "'\\''") + "'"
 const cleanupArgs = (...words) => words.join(' ')
 // Every cleanup call is best effort: a failure becomes a line in the result and never stops a PR.
+const cleanupLines = (io, label) => {
+  if (!io) return [`${label}: pipeline-io failed`]
+  const lines = String(io.output).split('\n').map(l => l.trim()).filter(Boolean)
+  return io.exitCode === 0 ? lines : [`${label} failed (exit ${io.exitCode}): ${lines.join(' ')}`]
+}
 async function cleanupRun(pr, args, label) {
   try {
-    const io = await ioCall(pr, `io:${pr ? pr.id : 'wave'}#cleanup${label}`, 'cleanup.sh', args, { phase: 'Cleanup' })
-    if (!io) return [`${label}: pipeline-io failed`]
-    const lines = String(io.output).split('\n').map(l => l.trim()).filter(Boolean)
-    return io.exitCode === 0 ? lines : [`${label} failed (exit ${io.exitCode}): ${lines.join(' ')}`]
+    return cleanupLines(await ioCall(pr, `io:${pr ? pr.id : 'wave'}#cleanup${label}`, 'cleanup.sh', args, { phase: 'Cleanup' }), label)
   } catch (e) {
     return [`${label} failed: ${e && e.message}`]
   }
@@ -2586,26 +2687,22 @@ async function runPRSteps(input) {
       pr = { ...pr, evals: given.list, evalsMeta: meta }
     }
     if (!PLUGIN_ROOT) return stopped(pr.answer ? 'pluginRoot missing: the answer run needs it to read the bot status' : 'pluginRoot missing: the land-fix check needs it to run land-commits.sh')
-    if (given) ciChecksState[pr.id] = await ciChecksOf(pr)
-    const was = await readHead(pr, n, 'landhead')
+    const was = await startReads(pr, n, !!given)
+    if (given) ciChecksState[pr.id] = was.names
     if (was.fail) return stopped(was.fail)
     if (pr.answer) {
+      // A status that was read again in a call of its own must still be the head the batch saw.
+      if (was.again && was.tip !== undefined && was.tip !== null && was.tip !== was.head) return stopped(`answer run: head moved while reading (${was.head} is not ${was.tip})`)
       if (was.head !== pr.headSha) return stopped(`answer run: the PR head ${was.head} is not the headSha ${pr.headSha} of the ANSWER line`)
       // The answer agent pushes pr.branch and replies on n: a branch that is not the head of PR n would get the push and the replies in two places.
-      const wrongBranch = (tip, head) => `answer run: the branch ${pr.branch} is at ${tip || 'an unreadable head'}, not at the head ${head} of PR #${n}`
-      const startTip = await branchHead(pr, 'answerbranch0')
-      if (startTip !== was.head) return stopped(wrongBranch(startTip, was.head))
-      const a = noteBots(pr, n, await bots(pr, n, was.head, [], history, lateMinors))
+      if (was.tip !== was.head) return stopped(wrongBranch(pr, n, was.tip, was.head))
+      const a = noteBots(pr, n, await bots(pr, n, was.head, [], history, lateMinors, was.status))
       const facts = () => ({ headSha: a.headSha, codeChangedByBots: botCodeChanged(a), lastFindings: a.lastFindings, conflict: a.conflict, worktree: a.worktree, lateMinors, botFindings: a.botFindings || [], untested: untestedOf(pr) })
       if (!a.ok) return stopped(a.reason, facts())
       if (!a.answer && !a.verified) return stopped('nothing was answered: the bot status had no open thread or review body on the head', facts())
       const sync = await syncUntested(pr, n, null)
       if (!sync.ok) return stopped(sync.reason, facts())
-      const prNow = await readHead(pr, n, 'landhead2')
-      if (prNow.fail) return stopped(prNow.fail, facts())
-      const endTip = await branchHead(pr, 'answerbranch1')
-      if (endTip !== prNow.head) return stopped(wrongBranch(endTip, prNow.head), facts())
-      const end = await endFacts(pr, n, a.headSha)
+      const end = await endFacts(pr, n, a.headSha, true)
       if (!end.ok && !end.red) return stopped(end.reason, { ...facts(), headSha: end.head || a.headSha, ci: end.ci, approvedBy: end.approvedBy })
       if (end.openThreads > 0 || end.reviewBodies > 0) return stopped(`nothing was answered: ${end.openThreads} open threads and ${end.reviewBodies} review bodies remain after the answer agent${a.answer && typeof a.answer.notes === 'string' && a.answer.notes.trim() ? `. Notes: ${a.answer.notes.replace(/\s+/g, ' ').trim()}`.slice(0, ANSWER_NOTES_CUT) : ''}`, { ...facts(), headSha: end.head, ci: end.ci, approvedBy: end.approvedBy, ...landStateOut(end) })
       const landing = await landFor(pr, n, end.head)
@@ -2762,12 +2859,34 @@ async function runPRSteps(input) {
 }
 
 const warnings = []
-if (cleanupReady) {
-  const marked = await cleanupRun(null, cleanupArgs('init', shq(TMP)), 'init')
-  // A folder that is marked but not listed is never swept later; the operator must see it.
-  warnings.push(...marked.filter(l => l.startsWith('KEPT ') && l.includes(' not listed: ')))
-  if (!marked.some(l => l.startsWith('MARKED'))) { clonesOn = false; log(`clones cleanup is off for this run: ${marked.join(' ')}`) }
-} else if (CLEANUP) log('cleanup skipped: pluginRoot missing')
+// The marker of the temp folder and the version check are one batch. Each of the two parts has the effect it had as a call of its own.
+async function waveStart() {
+  const initArgs = cleanupArgs('init', shq(TMP))
+  let io = null
+  let marked = null
+  try {
+    if (!PLUGIN_ROOT) return ['version check could not run: pluginRoot missing']
+    if (cleanupReady) {
+      const [init, ver] = await ioBatch(null, 'io:wave#start', [
+        { script: 'cleanup.sh', args: initArgs, label: 'io:wave#cleanupinit' },
+        { script: 'plugin-version.sh', args: VERSION, label: 'io:wave#version' },
+      ], { phase: 'Preflight' })
+      marked = cleanupLines(init, 'init')
+      io = ver
+    } else io = await ioCall(null, 'io:wave#version', 'plugin-version.sh', VERSION, { phase: 'Preflight' })
+  } catch (e) {
+    if (cleanupReady) marked = [`init failed: ${e && e.message}`]
+    else return [`version check could not run: ${e && e.message}`]
+  } finally {
+    if (marked) {
+      // A folder that is marked but not listed is never swept later; the operator must see it.
+      warnings.push(...marked.filter(l => l.startsWith('KEPT ') && l.includes(' not listed: ')))
+      if (!marked.some(l => l.startsWith('MARKED'))) { clonesOn = false; log(`clones cleanup is off for this run: ${marked.join(' ')}`) }
+    }
+  }
+  return versionLinesOf(io)
+}
+if (!cleanupReady && CLEANUP) log('cleanup skipped: pluginRoot missing')
 // Lines of the one sweep call; stays null when the sweep did not run or failed.
 let sweepLines = null
 // Runs once per wave, before any agent builds or changes a branch. A failure only warns: leftovers never stop a wave.
@@ -2792,25 +2911,26 @@ async function sweepStart() {
   }
 }
 // Only warns: the wave never stops for an old plugin, and nothing is installed.
-async function checkVersion() {
-  if (!PLUGIN_ROOT) return ['version check could not run: pluginRoot missing']
-  try {
-    const io = await ioCall(null, 'io:wave#version', 'plugin-version.sh', VERSION, { phase: 'Preflight' })
-    if (!io) return ['version check could not run: pipeline-io failed']
-    const lines = String(io.output).split('\n').map(l => l.trim()).filter(Boolean)
-    if (io.exitCode !== 0 && io.exitCode !== 3) return [`version check could not run: exit ${io.exitCode}${lines.length ? `: ${lines.join(' ')}` : ''}`]
-    if (io.exitCode === 3) return [`version check could not run: ${lines.join(' ') || 'no output'}`]
-    const warns = lines.filter(l => l.startsWith('WARN '))
-    return warns.length || lines.includes('OK') ? warns : ['version check could not run: unexpected output']
-  } catch (e) {
-    return [`version check could not run: ${e && e.message}`]
-  }
+const versionLinesOf = io => {
+  if (!io) return ['version check could not run: pipeline-io failed']
+  const lines = String(io.output).split('\n').map(l => l.trim()).filter(Boolean)
+  if (io.exitCode !== 0 && io.exitCode !== 3) return [`version check could not run: exit ${io.exitCode}${lines.length ? `: ${lines.join(' ')}` : ''}`]
+  if (io.exitCode === 3) return [`version check could not run: ${lines.join(' ') || 'no output'}`]
+  const warns = lines.filter(l => l.startsWith('WARN '))
+  return warns.length || lines.includes('OK') ? warns : ['version check could not run: unexpected output']
 }
 // Copy of the pattern in scripts/semver.sh; test/plugin-version.test.mjs keeps them equal.
 const SEMVER = /^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$/
 const NO_LINE = 'no line'
 // Refuses only on a fact a script read (ROLES DIFFER or ROLES MISSING). An answer of the model alone gives a warning.
-async function checkRoles() {
+// The prompt shows the two words in quotes, so a trailing dot and one pair of quotes or backticks come off before the test.
+const releaseOf = text => {
+  if (typeof text !== 'string') return null
+  const v = text.trim().replace(/\.$/, '').replace(/^(["`])(.*)\1$/s, '$2').trim().replace(/\.$/, '')
+  return /^no line/i.test(v) ? NO_LINE : v
+}
+// pre: the answer of the goals preflight, which also names the release line of its role file; undefined when the wave has no goals check.
+async function checkRoles(pre) {
   if (!PLUGIN_ROOT || AGENT_PREFIX !== 'agent-pr-pipeline:') {
     log('role check skipped: it needs pluginRoot and the default agentPrefix')
     return {}
@@ -2819,12 +2939,9 @@ async function checkRoles() {
   try {
     const probe = async label => {
       const got = await call('roleProbe', null, roleProbePrompt(), label, { schema: ROLE_LINE })
-      if (!got || typeof got.version !== 'string') return null
-      // The prompt shows the two words in quotes, so a trailing dot and one pair of quotes or backticks come off before the test.
-      const v = got.version.trim().replace(/\.$/, '').replace(/^(["`])(.*)\1$/s, '$2').trim().replace(/\.$/, '')
-      return /^no line/i.test(v) ? NO_LINE : v
+      return got ? releaseOf(got.version) : null
     }
-    const first = await probe('roles:wave')
+    const first = pre === undefined ? await probe('roles:wave') : releaseOf(pre && pre.release)
     if (first === VERSION) return {}
     const second = await probe('roles:wave#2')
     if (first === NO_LINE && second === NO_LINE) {
@@ -2859,15 +2976,15 @@ const finish = async result => {
   return result
 }
 const needsGoals = A.prs.some(pr => !pr.landFix && !pr.answer)
-const [versionLines, pre, roles] = await parallel([
-  () => checkVersion(),
+const [versionLines, pre] = await parallel([
+  () => waveStart(),
   () => needsGoals ? call('preflight', null, preflightPrompt(), 'preflight:goals', { schema: PREFLIGHT }) : Promise.resolve(null),
-  () => checkRoles(),
 ])
-for (const line of versionLines) {
+for (const line of versionLines || []) {
   log(line)
   if (line.startsWith('WARN ')) warnings.push(line)
 }
+const roles = await checkRoles(needsGoals ? pre : undefined)
 if (roles.warn) {
   log(roles.warn)
   warnings.push(roles.warn)

@@ -11,6 +11,7 @@ You check that the product goals document exists and is usable. You change nothi
 
 - Find a heading named Goals and a heading named Non-goals (any heading level; "Non goals" and "Out of scope" count as Non-goals). Count the list items under each.
 - An item that is still a template placeholder in angle brackets (<...>) does not count.
+- When your task asks for the release that your own instructions name, answer it from the release line at the end of this text. Run no command and read no file for it. Without such a line, answer "no line".
 - ok is true only if the file exists, both headings exist, and each has at least one item.
 
 Role files of release 0.11.1.

@@ -161,3 +161,10 @@ test('cloud-routines.md and README.md name the role check', () => {
   assert.match(pin, /The role check does not run in the cloud, because `agentPrefix` is set there\./)
   assert.match(text('README.md').split('\n').find(l => l.startsWith('- **Scripts and templates.**')), /`role-files\.sh`/)
 })
+
+test('the goals preflight role file has one release line, and says how to answer a task that asks for it', () => {
+  const t = text('agents/goals-preflight.md')
+  assert.equal(t.split('\n').filter(l => /^Role files of release \S+\.$/.test(l)).length, 1)
+  assert.match(t, /When your task asks for the release that your own instructions name, answer it from the release line at the end of this text/)
+  assert.doesNotMatch(t.replace(/^Role files of release \S+\.$/m, ''), /Role files of release/)
+})
